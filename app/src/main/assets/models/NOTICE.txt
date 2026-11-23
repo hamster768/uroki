@@ -1,0 +1,4 @@
+PaddleOCR Android SDK source and PP-OCRv5 ONNX models
+Copyright PaddlePaddle Authors; licensed under Apache License 2.0.
+Sources: https://github.com/PaddlePaddle/PaddleOCR and https://huggingface.co/PaddlePaddle
+See the upstream project for the complete license text.
