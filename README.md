@@ -26,4 +26,4 @@ APK-файлы доступны в разделе [Releases](../../releases).
 <img width="1264" height="2780" alt="Screenshot_2026_11_30_23_53_37_78_58174e242e5fbc9d41c618f53cf4b9c4" src="https://github.com/user-attachments/assets/909ba121-283b-4000-a320-29d3fd1095a0" />
 
 
-[Лицензия](LICENSE.md)
+[Лицензия](LICENSE)
