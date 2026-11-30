@@ -1,4 +1,3 @@
-<img width="603" height="604" alt="uroki" src="https://github.com/user-attachments/assets/501e2865-5494-4ebb-ada6-3a00f3023403" />
 # Uroki
 
 <p align="center">
@@ -26,6 +25,5 @@ APK-файлы доступны в разделе [Releases](../../releases).
 <img width="1264" height="2780" alt="Screenshot_2026_11_30_23_53_22_67_58174e242e5fbc9d41c618f53cf4b9c4" src="https://github.com/user-attachments/assets/008dbc84-d51a-4d17-863d-0b1937e0884e" />
 <img width="1264" height="2780" alt="Screenshot_2026_11_30_23_53_37_78_58174e242e5fbc9d41c618f53cf4b9c4" src="https://github.com/user-attachments/assets/909ba121-283b-4000-a320-29d3fd1095a0" />
 
-## Лицензия
 
-
+[Лицензия](LICENSE.md)
