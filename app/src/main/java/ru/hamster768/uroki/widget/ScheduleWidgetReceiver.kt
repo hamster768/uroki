@@ -50,17 +50,8 @@ class ScheduleWidgetReceiver : GlanceAppWidgetReceiver() {
 internal suspend fun scheduleNextBellRefresh(context: Context) {
     val data = ScheduleRepository(context).data.first()
     val now = LocalDateTime.now()
-    val nowTime = now.toLocalTime()
-    val currentLesson = data.bellTimes.firstOrNull {
-        it.dayOfWeek == now.dayOfWeek.value - 1 &&
-            !nowTime.isBefore(it.start) && nowTime.isBefore(it.end)
-    }
-    val minuteRefresh = if (
-        currentLesson != null
-    ) now.withSecond(0).withNano(0).plusMinutes(1) else null
 
     val candidates = buildList {
-        minuteRefresh?.let(::add)
         for (offset in 0..6) {
             val date = LocalDate.now().plusDays(offset.toLong())
             val day = date.dayOfWeek.value - 1
@@ -79,7 +70,7 @@ internal suspend fun scheduleNextBellRefresh(context: Context) {
         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
     )
     val triggerAtMillis = next.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
-    (context.getSystemService(Context.ALARM_SERVICE) as AlarmManager).set(
+    (context.getSystemService(Context.ALARM_SERVICE) as AlarmManager).setAndAllowWhileIdle(
         AlarmManager.RTC,
         triggerAtMillis,
         pendingIntent

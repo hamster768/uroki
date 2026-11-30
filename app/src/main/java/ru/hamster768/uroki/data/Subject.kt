@@ -21,7 +21,8 @@ fun builtInScanAliases(subjectName: String): List<String> = when (subjectName.tr
     "физика" -> listOf("ФИЗ")
     "химия" -> listOf("ХИМ")
     "биология" -> listOf("БИО")
-    "английский язык" -> listOf("АНГЛ")
+    "английский язык", "английский", "англ", "english", "english language" ->
+        listOf("АНГЛ", "АНГЛИЙСКИЙ", "ENGLISH", "ENG")
     "информатика" -> listOf("ИНФ")
     "физическая культура" -> listOf("ФИЗ-РА", "ФИЗРА", "ФИЗ РА", "ФИЗП", "ФИЗ П")
     "технология" -> listOf("ТРУД")

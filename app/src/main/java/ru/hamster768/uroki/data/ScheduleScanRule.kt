@@ -11,5 +11,6 @@ data class ScheduleScanRule(
 
 data class TemporarySchedule(
     val date: String,
-    val lessons: List<Lesson>
+    val lessons: List<Lesson>,
+    val bellTimes: List<BellTime> = emptyList()
 )

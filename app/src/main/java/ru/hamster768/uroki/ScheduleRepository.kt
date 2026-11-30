@@ -93,6 +93,15 @@ class ScheduleRepository(context: Context) {
         updateWidget()
     }
 
+    suspend fun deleteTemporarySchedule(date: String) {
+        store.edit { prefs ->
+            val remaining = decodeTemporarySchedules(prefs[TEMPORARY_KEY])
+                .filterNot { schedule -> schedule.date == date }
+            prefs[TEMPORARY_KEY] = encodeTemporarySchedules(remaining)
+        }
+        updateWidget()
+    }
+
     suspend fun replaceAll(data: ScheduleData) {
         store.edit {
             it[SUBJECTS_KEY] = encodeSubjects(data.subjects)
@@ -311,6 +320,7 @@ class ScheduleRepository(context: Context) {
                 put(JSONObject().apply {
                     put("date", item.date)
                     put("lessons", encodeLessons(item.lessons))
+                    put("bells", encodeBellTimes(item.bellTimes))
                 })
             }
         }.toString()
@@ -319,7 +329,8 @@ class ScheduleRepository(context: Context) {
         decodeArray(json) { item ->
             TemporarySchedule(
                 date = item.getString("date"),
-                lessons = decodeLessons(item.optString("lessons"))
+                lessons = decodeLessons(item.optString("lessons")),
+                bellTimes = decodeBellTimes(item.optString("bells"))
             )
         }
 

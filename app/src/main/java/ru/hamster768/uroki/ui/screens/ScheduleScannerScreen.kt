@@ -6,6 +6,20 @@ import android.util.Log
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.camera.core.CameraSelector
+import androidx.camera.core.ImageCapture
+import androidx.camera.core.ImageCaptureException
+import androidx.camera.core.Preview
+import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.camera.view.PreviewView
+import androidx.core.content.ContextCompat
+import android.Manifest
+import android.content.pm.PackageManager
+import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -63,13 +77,16 @@ fun ScheduleScannerScreen(
     var rawText by remember { mutableStateOf("") }
     var ocrDocument by remember { mutableStateOf<OcrDocument?>(null) }
     var detectedClasses by remember { mutableStateOf<List<String>>(emptyList()) }
+    var showCamera by remember { mutableStateOf(false) }
+    var cameraGranted by remember { mutableStateOf(ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) }
+    var imageCapture by remember { mutableStateOf<ImageCapture?>(null) }
+    val lifecycleOwner = LocalLifecycleOwner.current
 
     DisposableEffect(Unit) {
         onDispose { ocrDocument?.image?.takeIf { !it.isRecycled }?.recycle() }
     }
 
-    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
-        if (uri == null) return@rememberLauncherForActivityResult
+    fun scanPhoto(uri: Uri) {
         status = "PaddleOCR сканирует таблицу…"
         scanned = emptyList()
         scannedBells = emptyList()
@@ -115,6 +132,7 @@ fun ScheduleScannerScreen(
                 }
         }
     }
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri -> uri?.let(::scanPhoto) }
 
     Scaffold(topBar = {
         TopAppBar(
@@ -122,7 +140,10 @@ fun ScheduleScannerScreen(
             navigationIcon = { TextButton(onClick = onBack) { Text("Назад") } }
         )
     }) { padding ->
-        Column(Modifier.fillMaxSize().padding(padding).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(
+            Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
             Text("Выбери фото всей таблицы. Сканер найдёт заголовки классов — затем выбери нужный столбец.")
             if (detectedClasses.isNotEmpty()) {
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -164,7 +185,43 @@ fun ScheduleScannerScreen(
                     FilterChip(selected = day == index, onClick = { day = index }, label = { Text(label) })
                 }
             }
-            Button(onClick = { launcher.launch("image/*") }, modifier = Modifier.fillMaxWidth()) { Text("Выбрать фото") }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = { launcher.launch("image/*") }, modifier = Modifier.weight(1f)) { Text("Выбрать фото") }
+                Button(onClick = { showCamera = !showCamera }, modifier = Modifier.weight(1f)) { Text(if (showCamera) "Скрыть камеру" else "Снять фото") }
+            }
+            if (showCamera) {
+                if (!cameraGranted) {
+                    val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+                        cameraGranted = granted
+                        if (!granted) status = "Разреши доступ к камере, чтобы снять таблицу."
+                    }
+                    Button(onClick = { permissionLauncher.launch(Manifest.permission.CAMERA) }) { Text("Разрешить камеру") }
+                } else {
+                    CameraPreview(
+                        modifier = Modifier.fillMaxWidth().height(240.dp),
+                        lifecycleOwner = lifecycleOwner,
+                        onCaptureReady = { imageCapture = it },
+                    )
+                    Button(
+                        onClick = {
+                            val capture = imageCapture ?: return@Button
+                            val photo = java.io.File(context.cacheDir, "schedule-${System.currentTimeMillis()}.jpg")
+                            val options = ImageCapture.OutputFileOptions.Builder(photo).build()
+                            capture.takePicture(options, ContextCompat.getMainExecutor(context), object : ImageCapture.OnImageSavedCallback {
+                                override fun onImageSaved(result: ImageCapture.OutputFileResults) {
+                                    showCamera = false
+                                    scanPhoto(Uri.fromFile(photo))
+                                }
+                                override fun onError(error: ImageCaptureException) {
+                                    status = "Не удалось снять фото: ${error.message.orEmpty()}"
+                                }
+                            })
+                        },
+                        enabled = imageCapture != null,
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("Сфотографировать таблицу") }
+                }
+            }
             Text(status, color = MaterialTheme.colorScheme.onSurfaceVariant)
 
             if (scanned.isNotEmpty() || scannedBells.isNotEmpty()) {
@@ -172,8 +229,8 @@ fun ScheduleScannerScreen(
                 if (scanned.any { it.subjectId.isBlank() }) {
                     Text("Для строк с «Выбери предмет» укажи предмет перед импортом.", color = MaterialTheme.colorScheme.error)
                 }
-                LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(scanned, key = { it.number }) { item ->
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    scanned.forEach { item ->
                         ElevatedCard(Modifier.fillMaxWidth()) {
                             Row(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.SpaceBetween) {
                                 var subjectMenuExpanded by remember(item.number) { mutableStateOf(false) }
@@ -230,6 +287,40 @@ fun ScheduleScannerScreen(
             }
         }
     }
+}
+
+@Composable
+private fun CameraPreview(
+    modifier: Modifier,
+    lifecycleOwner: androidx.lifecycle.LifecycleOwner,
+    onCaptureReady: (ImageCapture) -> Unit,
+) {
+    val context = LocalContext.current
+    var boundProvider by remember { mutableStateOf<ProcessCameraProvider?>(null) }
+    DisposableEffect(lifecycleOwner) {
+        onDispose { boundProvider?.unbindAll() }
+    }
+    AndroidView(
+        modifier = modifier,
+        factory = { viewContext ->
+            val previewView = PreviewView(viewContext).apply { scaleType = PreviewView.ScaleType.FILL_CENTER }
+            val providerFuture = ProcessCameraProvider.getInstance(viewContext)
+            providerFuture.addListener({
+                val provider = providerFuture.get()
+                boundProvider = provider
+                val preview = Preview.Builder().build().also { it.setSurfaceProvider(previewView.surfaceProvider) }
+                val capture = ImageCapture.Builder().setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY).build()
+                try {
+                    provider.unbindAll()
+                    provider.bindToLifecycle(lifecycleOwner, CameraSelector.DEFAULT_BACK_CAMERA, preview, capture)
+                    onCaptureReady(capture)
+                } catch (error: Exception) {
+                    Log.e("ScheduleScanner", "Camera binding failed", error)
+                }
+            }, ContextCompat.getMainExecutor(context))
+            previewView
+        },
+    )
 }
 
 private data class OcrDocument(
@@ -411,6 +502,64 @@ private fun rectifyTablePerspective(input: org.opencv.core.Mat): org.opencv.core
     }
 }
 
+private fun detectGridLines(bitmap: android.graphics.Bitmap): Pair<List<Int>, List<Int>> {
+    val rgba = org.opencv.core.Mat()
+    val gray = org.opencv.core.Mat()
+    val binary = org.opencv.core.Mat()
+    val horizontal = org.opencv.core.Mat()
+    val vertical = org.opencv.core.Mat()
+    return try {
+        org.opencv.android.Utils.bitmapToMat(bitmap, rgba)
+        org.opencv.imgproc.Imgproc.cvtColor(rgba, gray, org.opencv.imgproc.Imgproc.COLOR_RGBA2GRAY)
+        org.opencv.imgproc.Imgproc.adaptiveThreshold(
+            gray, binary, 255.0, org.opencv.imgproc.Imgproc.ADAPTIVE_THRESH_MEAN_C,
+            org.opencv.imgproc.Imgproc.THRESH_BINARY_INV, 31, 9.0
+        )
+        val horizontalKernel = org.opencv.imgproc.Imgproc.getStructuringElement(
+            org.opencv.imgproc.Imgproc.MORPH_RECT,
+            org.opencv.core.Size((bitmap.width / 28).coerceAtLeast(18).toDouble(), 1.0)
+        )
+        val verticalKernel = org.opencv.imgproc.Imgproc.getStructuringElement(
+            org.opencv.imgproc.Imgproc.MORPH_RECT,
+            org.opencv.core.Size(1.0, (bitmap.height / 28).coerceAtLeast(18).toDouble())
+        )
+        try {
+            org.opencv.imgproc.Imgproc.morphologyEx(binary, horizontal, org.opencv.imgproc.Imgproc.MORPH_OPEN, horizontalKernel)
+            org.opencv.imgproc.Imgproc.morphologyEx(binary, vertical, org.opencv.imgproc.Imgproc.MORPH_OPEN, verticalKernel)
+        } finally {
+            horizontalKernel.release()
+            verticalKernel.release()
+        }
+        fun coordinates(lines: org.opencv.core.Mat, horizontalLines: Boolean): List<Int> {
+            val contours = mutableListOf<org.opencv.core.MatOfPoint>()
+            val hierarchy = org.opencv.core.Mat()
+            return try {
+                org.opencv.imgproc.Imgproc.findContours(lines, contours, hierarchy, org.opencv.imgproc.Imgproc.RETR_EXTERNAL, org.opencv.imgproc.Imgproc.CHAIN_APPROX_SIMPLE)
+                val centers = contours.mapNotNull { contour ->
+                    val rect = org.opencv.imgproc.Imgproc.boundingRect(contour)
+                    if (horizontalLines && rect.width >= bitmap.width / 28) rect.y + rect.height / 2
+                    else if (!horizontalLines && rect.height >= bitmap.height / 28) rect.x + rect.width / 2
+                    else null
+                }.sorted()
+                centers.fold(mutableListOf<Int>()) { unique, value ->
+                    if (unique.isEmpty() || value - unique.last() > 8) unique += value
+                    unique
+                }
+            } finally {
+                contours.forEach { it.release() }
+                hierarchy.release()
+            }
+        }
+        coordinates(vertical, false) to coordinates(horizontal, true)
+    } finally {
+        rgba.release()
+        gray.release()
+        binary.release()
+        horizontal.release()
+        vertical.release()
+    }
+}
+
 private fun findClassHeaders(lines: List<OcrLine>): List<String> =
     lines.mapNotNull { line -> normalizeClassHeader(line.text)?.let { it to line } }
         .sortedWith(compareBy({ it.second.centerY }, { it.second.centerX }))
@@ -419,8 +568,15 @@ private fun findClassHeaders(lines: List<OcrLine>): List<String> =
 
 private fun normalizeClassHeader(value: String): String? {
     val normalized = normalizeCell(value)
-    // PP-OCR can confuse a printed 9 with Cyrillic Э in compact class labels.
-    val corrected = if (Regex("^Э[А-ЯЁ]$").matches(normalized)) "9${normalized.drop(1)}" else normalized
+    val corrected = when {
+        // In a compact heading, "11" can be read as Cyrillic П.
+        Regex("^П[А-ЯЁ]$").matches(normalized) -> "11${normalized.drop(1)}"
+        // A printed Б is often recognized as 5 by OCR.
+        Regex("^[0-9]5$").matches(normalized) -> "${normalized.first()}Б"
+        // PP-OCR can confuse a printed 9 with Cyrillic Э.
+        Regex("^Э[А-ЯЁ]$").matches(normalized) -> "9${normalized.drop(1)}"
+        else -> normalized
+    }
     return corrected.takeIf { Regex("^[0-9]{1,2}[А-ЯЁ]$").matches(it) }
 }
 
@@ -445,12 +601,19 @@ private fun parseSchedule(ocr: OcrDocument, subjects: List<Subject>, className: 
             kotlin.math.abs(it.centerY - classHeader.centerY) <= maxOf(classHeader.bottom - classHeader.top, 12)
     }.sortedBy { it.centerX }
     val headerIndex = sameHeaderRow.indexOfFirst { it.centerX == classHeader.centerX }
+    val gridLines = ocr.image?.let(::detectGridLines) ?: (emptyList<Int>() to emptyList())
+    val detectedVerticals = gridLines.first
+    val detectedHorizontals = gridLines.second
     val leftBoundary = if (headerIndex > 0) {
         (sameHeaderRow[headerIndex - 1].centerX + classHeader.centerX) / 2f
     } else classHeader.left - (classHeader.right - classHeader.left) * 1.5f
     val rightBoundary = if (headerIndex >= 0 && headerIndex < sameHeaderRow.lastIndex) {
         (classHeader.centerX + sameHeaderRow[headerIndex + 1].centerX) / 2f
     } else classHeader.right + (classHeader.right - classHeader.left) * 1.5f
+    val leftGridBoundary = detectedVerticals.lastOrNull { it < classHeader.centerX.toInt() }?.toFloat()
+    val rightGridBoundary = detectedVerticals.firstOrNull { it > classHeader.centerX.toInt() }?.toFloat()
+    val columnLeft = leftGridBoundary ?: leftBoundary
+    val columnRight = rightGridBoundary ?: rightBoundary
 
     val headerTolerance = maxOf((classHeader.bottom - classHeader.top).toFloat(), 12f)
     val nextHeaderRowTop = headerUnits
@@ -477,8 +640,13 @@ private fun parseSchedule(ocr: OcrDocument, subjects: List<Subject>, className: 
         return ScheduleParseResult(true, emptyList())
     }
 
+    fun lessonNumber(rowIndex: Int, row: OcrLine): Int {
+        val explicit = Regex("""^\s*([0-9]{1,2})\s+(?=[0-9]{1,2}\s*[.:]\s*[0-9]{2}\s*[-–—])""")
+            .find(row.text)?.groupValues?.getOrNull(1)?.toIntOrNull()
+        return explicit ?: rowIndex + 1
+    }
     val parsedBells = timeRows.mapIndexedNotNull { index, row ->
-        parseLessonTime(row.text)?.let { (start, end) -> ScannedBell(index + 1, start, end) }
+        parseLessonTime(row.text)?.let { (start, end) -> ScannedBell(lessonNumber(index, row), start, end) }
     }
     val aliases = subjects.flatMap { subject ->
         (listOf(subject.name) + subject.scanAliases + builtInScanAliases(subject.name))
@@ -489,47 +657,47 @@ private fun parseSchedule(ocr: OcrDocument, subjects: List<Subject>, className: 
     val result = mutableListOf<ScannedLesson>()
 
     timeRows.forEachIndexed { rowIndex, timeRow ->
-        val top = if (rowIndex == 0) {
-            // Include text placed close to the class header; some timetable templates
-            // align the first subject above the center of its time label.
-            classHeader.bottom.toFloat()
-        } else (timeRows[rowIndex - 1].centerY + timeRow.centerY) / 2f
-        val bottom = if (rowIndex == timeRows.lastIndex) timeRow.centerY + (timeRow.centerY - (timeRows.getOrNull(rowIndex - 1)?.centerY ?: (timeRow.centerY - 30f))) / 2f
-            else (timeRow.centerY + timeRows[rowIndex + 1].centerY) / 2f
-        val columnWidth = rightBoundary - leftBoundary
+        val inferredTop = if (rowIndex == 0) classHeader.bottom.toFloat()
+            else (timeRows[rowIndex - 1].centerY + timeRow.centerY) / 2f
+        val inferredBottom = if (rowIndex == timeRows.lastIndex) {
+            timeRow.centerY + (timeRow.centerY - (timeRows.getOrNull(rowIndex - 1)?.centerY ?: (timeRow.centerY - 30f))) / 2f
+        } else (timeRow.centerY + timeRows[rowIndex + 1].centerY) / 2f
+        val top = detectedHorizontals.lastOrNull { it < timeRow.centerY && it >= inferredTop - 8 }?.toFloat() ?: inferredTop
+        val bottom = detectedHorizontals.firstOrNull { it > timeRow.centerY && it <= inferredBottom + 8 }?.toFloat() ?: inferredBottom
+        val columnWidth = columnRight - columnLeft
         val cellText = cellUnits.asSequence()
             .filter { unit ->
-                val centerInsideColumn = unit.centerX > leftBoundary && unit.centerX < rightBoundary
+                val centerInsideColumn = unit.centerX > columnLeft && unit.centerX < columnRight
                 // OCR often returns one box spanning several class columns for a merged lesson.
                 val mergedCellOverlapsColumn = unit.right - unit.left >= columnWidth * 1.35f &&
-                    unit.right > leftBoundary && unit.left < rightBoundary
+                    unit.right > columnLeft && unit.left < columnRight
                 (centerInsideColumn || mergedCellOverlapsColumn) && unit.centerY >= top && unit.centerY < bottom
             }
             .sortedBy { it.top }
             .joinToString(" ") { it.text }
             .trim()
         val normalizedCellText = normalizeCell(cellText)
-        val candidates = aliases.filter { normalizedCellText.contains(normalizeCell(it.first)) }
-        Log.d("ScheduleScanner", "Row ${rowIndex + 1}: y=$top..$bottom x=$leftBoundary..$rightBoundary cell='$cellText', matches=${candidates.map { it.first }}")
+        val candidates = aliases.filter { isLikelyAliasMatch(normalizedCellText, normalizeCell(it.first)) }
+        Log.d("ScheduleScanner", "Row ${lessonNumber(rowIndex, timeRow)}: y=$top..$bottom x=$columnLeft..$columnRight cell='$cellText', matches=${candidates.map { it.first }}")
         if (cellText.isBlank()) return@forEachIndexed
         if (candidates.isEmpty()) {
             val mergedTextBox = cellUnits.firstOrNull { unit ->
                 unit.centerY >= top && unit.centerY < bottom &&
                     unit.right - unit.left >= columnWidth * 1.35f &&
-                    unit.right > leftBoundary && unit.left < rightBoundary
+                    unit.right > columnLeft && unit.left < columnRight
             }
             val (startTime, endTime) = parseLessonTime(timeRow.text) ?: (null to null)
             result += ScannedLesson(
-                number = rowIndex + 1,
+                number = lessonNumber(rowIndex, timeRow),
                 subjectId = "",
                 classroom = "",
                 start = startTime,
                 end = endTime,
                 confidence = 0f,
                 cellText = cellText,
-                cropLeft = (mergedTextBox?.left ?: leftBoundary.toInt()).coerceAtLeast(0),
+                cropLeft = (mergedTextBox?.left ?: columnLeft.toInt()).coerceAtLeast(0),
                 cropTop = top.toInt().coerceAtLeast(0),
-                cropRight = (mergedTextBox?.right ?: rightBoundary.toInt()).coerceAtMost(ocr.image?.width ?: Int.MAX_VALUE),
+                cropRight = (mergedTextBox?.right ?: columnRight.toInt()).coerceAtMost(ocr.image?.width ?: Int.MAX_VALUE),
                 cropBottom = bottom.toInt().coerceAtMost(ocr.image?.height ?: Int.MAX_VALUE),
             )
             return@forEachIndexed
@@ -551,23 +719,23 @@ private fun parseSchedule(ocr: OcrDocument, subjects: List<Subject>, className: 
         val (startTime, endTime) = parseLessonTime(timeRow.text) ?: (null to null)
         val cellUnitsInRow = cellUnits.filter { unit ->
             unit.centerY >= top && unit.centerY < bottom &&
-                (unit.centerX in leftBoundary..rightBoundary ||
-                    (unit.right - unit.left >= columnWidth * 1.35f && unit.right > leftBoundary && unit.left < rightBoundary))
+                (unit.centerX in columnLeft..columnRight ||
+                    (unit.right - unit.left >= columnWidth * 1.35f && unit.right > columnLeft && unit.left < columnRight))
         }
         val cellConfidence = cellUnitsInRow.map { it.confidence }.average().toFloat().takeIf { it.isFinite() } ?: 0f
         val mergedTextBox = cellUnitsInRow.filter { it.right - it.left >= columnWidth * 1.35f }
             .maxByOrNull { it.right - it.left }
         result += ScannedLesson(
-            number = rowIndex + 1,
+            number = lessonNumber(rowIndex, timeRow),
             subjectId = match.second.id,
             classroom = roomOrPlace,
             start = startTime,
             end = endTime,
             confidence = cellConfidence,
             cellText = cellText,
-            cropLeft = (mergedTextBox?.left ?: leftBoundary.toInt()).coerceAtLeast(0),
+            cropLeft = (mergedTextBox?.left ?: columnLeft.toInt()).coerceAtLeast(0),
             cropTop = top.toInt().coerceAtLeast(0),
-            cropRight = (mergedTextBox?.right ?: rightBoundary.toInt()).coerceAtMost(ocr.image?.width ?: Int.MAX_VALUE),
+            cropRight = (mergedTextBox?.right ?: columnRight.toInt()).coerceAtMost(ocr.image?.width ?: Int.MAX_VALUE),
             cropBottom = bottom.toInt().coerceAtMost(ocr.image?.height ?: Int.MAX_VALUE),
         )
     }
@@ -633,7 +801,7 @@ private suspend fun refineLowConfidenceCells(
                 (listOf(subject.name) + subject.scanAliases + builtInScanAliases(subject.name))
                     .filter { it.isNotBlank() }
                     .map { alias -> Triple(alias, subject, normalizeCell(alias)) }
-            }.filter { (_, _, alias) -> normalized.contains(alias) }
+            }.filter { (_, _, alias) -> isLikelyAliasMatch(normalized, alias) }
                 .maxByOrNull { it.first.length }?.second
             lesson.number to lesson.copy(
                 subjectId = selected?.id ?: lesson.subjectId,
@@ -660,8 +828,15 @@ private fun parseLessonTime(text: String): Pair<LocalTime, LocalTime>? {
 }
 
 private fun extractRoomOrPlace(cellText: String, matchedAlias: String, defaultClassroom: String): String {
-    val numericRoom = Regex("""(?<![0-9])[0-9]{2,3}(?: */ *[0-9]{2,3})?(?![0-9])""")
-        .find(cellText)?.value?.replace(" ", "")
+    val roomPair = Regex("""(?<![0-9])[0-9]{2,3}\s*[/／∕\\]\s*[0-9]{2,3}(?![0-9])""")
+        .find(cellText)?.value
+        ?.replace(Regex("\\s+"), "")
+        ?.replace('／', '/')
+        ?.replace('∕', '/')
+    if (!roomPair.isNullOrBlank()) return roomPair
+
+    val numericRoom = Regex("""(?<![0-9])[0-9]{2,3}(?![0-9])""")
+        .find(cellText)?.value
     if (!numericRoom.isNullOrBlank()) return numericRoom
 
     val parentheticalPlace = Regex("""[(][^()]*[А-Яа-яA-Za-z][^()]{0,49}[)]""")
@@ -677,6 +852,46 @@ private fun extractRoomOrPlace(cellText: String, matchedAlias: String, defaultCl
         return remainder
     }
     return defaultClassroom
+}
+
+private fun isLikelyAliasMatch(cell: String, alias: String): Boolean {
+    if (alias.isBlank()) return false
+    if (cell.contains(alias)) return true
+    if (alias.length < 4 || cell.length < alias.length - 1) return false
+
+    val maxDistance = if (alias.length >= 8) 2 else 1
+    val minLength = (alias.length - maxDistance).coerceAtLeast(1)
+    val maxLength = alias.length + maxDistance
+    for (start in cell.indices) {
+        for (length in minLength..maxLength) {
+            val end = start + length
+            if (end <= cell.length && levenshteinDistance(cell.substring(start, end), alias, maxDistance) <= maxDistance) {
+                return true
+            }
+        }
+    }
+    return false
+}
+
+private fun levenshteinDistance(first: String, second: String, cutoff: Int): Int {
+    if (kotlin.math.abs(first.length - second.length) > cutoff) return cutoff + 1
+    var previous = IntArray(second.length + 1) { it }
+    for (i in first.indices) {
+        val current = IntArray(second.length + 1)
+        current[0] = i + 1
+        var rowMinimum = current[0]
+        for (j in second.indices) {
+            current[j + 1] = minOf(
+                current[j] + 1,
+                previous[j + 1] + 1,
+                previous[j] + if (first[i] == second[j]) 0 else 1
+            )
+            rowMinimum = minOf(rowMinimum, current[j + 1])
+        }
+        if (rowMinimum > cutoff) return cutoff + 1
+        previous = current
+    }
+    return previous[second.length]
 }
 
 private fun normalizeCell(value: String): String {

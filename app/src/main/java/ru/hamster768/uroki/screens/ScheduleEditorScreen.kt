@@ -2,10 +2,16 @@
 package ru.hamster768.uroki.ui.screens
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import kotlinx.coroutines.launch
+import java.time.LocalTime
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -21,9 +27,17 @@ fun ScheduleEditorScreen(
     lessons: List<Lesson>,
     onBack: () -> Unit,
     onSubjects: () -> Unit,
-    onSave: (List<Lesson>) -> Unit
+    onSave: (List<Lesson>) -> Unit,
+    initialDay: Int = 0,
+    title: String = "Учебная сетка",
+    showWeekdays: Boolean = true,
+    isTemporarySchedule: Boolean = false,
+    temporaryBells: List<BellTime> = emptyList(),
+    onSaveTemporaryBells: (List<BellTime>) -> Unit = {}
 ) {
-    var selectedDay by remember { mutableIntStateOf(0) }
+    var selectedDay by remember { mutableIntStateOf(initialDay) }
+    val pageState = rememberPagerState(pageCount = { if (isTemporarySchedule) 2 else 1 })
+    val scope = rememberCoroutineScope()
     var editing by remember { mutableStateOf<Lesson?>(null) }
     var showDialog by remember { mutableStateOf(false) }
     var showCopy by remember { mutableStateOf(false) }
@@ -35,7 +49,7 @@ fun ScheduleEditorScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Учебная сетка") },
+                title = { Text(title) },
                 navigationIcon = {
                     TextButton(onClick = onBack) { Text("Назад") }
                 },
@@ -47,7 +61,7 @@ fun ScheduleEditorScreen(
             )
         },
         floatingActionButton = {
-            FloatingActionButton(onClick = {
+            if (!isTemporarySchedule || pageState.currentPage == 0) FloatingActionButton(onClick = {
                 if (subjects.isNotEmpty()) {
                     editing = null
                     showDialog = true
@@ -60,16 +74,46 @@ fun ScheduleEditorScreen(
         }
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding)) {
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 10.dp),
-                horizontalArrangement = Arrangement.SpaceEvenly
-            ) {
-                scheduleDays.forEachIndexed { index, day ->
-                    FilterChip(
-                        selected = selectedDay == index,
-                        onClick = { selectedDay = index },
-                        label = { Text(day) }
+            if (isTemporarySchedule) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), horizontalArrangement = Arrangement.Center) {
+                    listOf("Уроки", "Звонки").forEachIndexed { index, label ->
+                        FilterChip(selected = pageState.currentPage == index, onClick = {
+                            scope.launch { pageState.animateScrollToPage(index) }
+                        }, label = { Text(label) }, modifier = Modifier.padding(horizontal = 4.dp))
+                    }
+                }
+            }
+            HorizontalPager(state = pageState, modifier = Modifier.weight(1f), userScrollEnabled = isTemporarySchedule) { page ->
+                if (page == 1 && isTemporarySchedule) {
+                    TemporaryBellEditor(bells = temporaryBells, day = initialDay, onSave = onSaveTemporaryBells)
+                } else Column(Modifier.fillMaxSize()) {
+            if (isTemporarySchedule) {
+                Surface(
+                    modifier = Modifier.padding(start = 20.dp, top = 12.dp, bottom = 8.dp),
+                    color = MaterialTheme.colorScheme.tertiaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                    shape = MaterialTheme.shapes.small
+                ) {
+                    Text(
+                        "ВРЕМЕННОЕ РАСПИСАНИЕ",
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        style = MaterialTheme.typography.labelMedium
                     )
+                }
+            }
+
+            if (showWeekdays) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly
+                ) {
+                    scheduleDays.forEachIndexed { index, day ->
+                        FilterChip(
+                            selected = selectedDay == index,
+                            onClick = { selectedDay = index },
+                            label = { Text(day) }
+                        )
+                    }
                 }
             }
 
@@ -79,15 +123,17 @@ fun ScheduleEditorScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    "${scheduleDays[selectedDay]} · ${dayLessons.size} уроков",
+                    if (showWeekdays) "${scheduleDays[selectedDay]} · ${dayLessons.size} уроков" else "${dayLessons.size} уроков",
                     style = MaterialTheme.typography.titleLarge
                 )
 
-                TextButton(
-                    enabled = dayLessons.isNotEmpty(),
-                    onClick = { showCopy = true }
-                ) {
-                    Text("Копировать день")
+                if (showWeekdays) {
+                    TextButton(
+                        enabled = dayLessons.isNotEmpty(),
+                        onClick = { showCopy = true }
+                    ) {
+                        Text("Копировать день")
+                    }
                 }
             }
 
@@ -164,6 +210,8 @@ fun ScheduleEditorScreen(
                     }
                 }
             }
+                }
+            }
         }
     }
 
@@ -212,7 +260,7 @@ fun ScheduleEditorScreen(
                                     text = { Text(subject.name) },
                                     onClick = {
                                         subjectId = subject.id
-                                        if (classroom.isBlank()) classroom = subject.defaultClassroom
+                                        classroom = subject.defaultClassroom
                                         subjectExpanded = false
                                     }
                                 )
@@ -349,5 +397,66 @@ fun ScheduleEditorScreen(
                 }
             }
         )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun TemporaryBellEditor(
+    bells: List<BellTime>,
+    day: Int,
+    onSave: (List<BellTime>) -> Unit
+) {
+    var showingPicker by remember { mutableStateOf(false) }
+    var number by remember { mutableIntStateOf((1..12).firstOrNull { n -> bells.none { it.lessonNumber == n } } ?: 1) }
+    var start by remember { mutableStateOf(LocalTime.of(8, 0)) }
+    var end by remember { mutableStateOf(LocalTime.of(8, 40)) }
+    var target by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    Column(Modifier.fillMaxSize().padding(16.dp)) {
+        Text("Временные звонки", style = MaterialTheme.typography.titleLarge)
+        Text("Эти интервалы действуют только для выбранного дня.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            (1..12).forEach { n ->
+                FilterChip(selected = number == n, onClick = { number = n }, label = { Text("$n") })
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = { target = false; showingPicker = true }) { Text("Начало  %02d:%02d".format(start.hour, start.minute)) }
+            OutlinedButton(onClick = { target = true; showingPicker = true }) { Text("Конец  %02d:%02d".format(end.hour, end.minute)) }
+        }
+        error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        Button(onClick = {
+            if (!start.isBefore(end)) error = "Конец должен быть позже начала"
+            else {
+                val newBell = BellTime(day, number, start, end)
+                onSave(bells.filterNot { it.lessonNumber == number } + newBell)
+                number = (1..12).firstOrNull { n -> bells.none { it.lessonNumber == n } } ?: 1
+                error = null
+            }
+        }) { Text("Добавить звонок") }
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(bells.sortedBy { it.lessonNumber }, key = { it.lessonNumber }) { bell ->
+                ElevatedCard(Modifier.fillMaxWidth()) {
+                    Row(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text("${bell.lessonNumber}-й урок · %02d:%02d–%02d:%02d".format(bell.start.hour, bell.start.minute, bell.end.hour, bell.end.minute))
+                        TextButton(onClick = { onSave(bells.filterNot { it.lessonNumber == bell.lessonNumber }) }) { Text("Удалить") }
+                    }
+                }
+            }
+        }
+    }
+    if (showingPicker) {
+        val initial = if (target) end else start
+        val state = rememberTimePickerState(initialHour = initial.hour, initialMinute = initial.minute, is24Hour = true)
+        AlertDialog(onDismissRequest = { showingPicker = false }, title = { Text(if (target) "Конец звонка" else "Начало звонка") },
+            text = { TimePicker(state) }, confirmButton = {
+                TextButton(onClick = {
+                    val value = LocalTime.of(state.hour, state.minute)
+                    if (target) end = value else start = value
+                    showingPicker = false
+                }) { Text("Выбрать") }
+            }, dismissButton = { TextButton(onClick = { showingPicker = false }) { Text("Отмена") } })
     }
 }

@@ -2,6 +2,7 @@
 package ru.hamster768.uroki.ui.screens
 
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
@@ -48,6 +49,21 @@ fun HomeScreen() {
 
     var data by remember { mutableStateOf(ScheduleData()) }
     var screen by rememberSaveable { mutableStateOf("home") }
+    val screenHistory = remember { mutableStateListOf<String>() }
+    fun navigateTo(destination: String) {
+        if (destination != screen) {
+            screenHistory.add(screen)
+            screen = destination
+        }
+    }
+    fun navigateBack() {
+        if (screenHistory.isNotEmpty()) {
+            screen = screenHistory.removeAt(screenHistory.lastIndex)
+        }
+    }
+    BackHandler(enabled = screenHistory.isNotEmpty(), onBack = ::navigateBack)
+
+    var temporaryDate by remember { mutableStateOf(LocalDate.now()) }
 
     var now by remember { mutableStateOf(LocalTime.now()) }
 
@@ -140,16 +156,57 @@ fun HomeScreen() {
         "home" -> MainScheduleScreen(
             data = data,
             now = now,
-            onSettings = { screen = "settings" },
-            onScan = { screen = "scanner" }
+            onSettings = { navigateTo("settings") },
+            onScan = { navigateTo("scanner") },
+            onEditTemporary = { date ->
+                temporaryDate = date
+                navigateTo("temporaryEditor")
+            },
+            onDeleteTemporary = { date ->
+                scope.launch {
+                    repository.deleteTemporarySchedule(date.toString())
+                }
+            }
         )
 
+        "temporaryEditor" -> {
+            val date = temporaryDate
+            val weekday = date.dayOfWeek.value - 1
+            val existing = data.temporarySchedules.firstOrNull { it.date == date.toString() }
+            var pendingTemporaryBells by remember(date) {
+                mutableStateOf(existing?.bellTimes ?: data.bellTimes.filter { it.dayOfWeek == weekday })
+            }
+            ScheduleEditorScreen(
+                subjects = data.subjects,
+                lessons = existing?.lessons ?: data.lessons.filter { it.dayOfWeek == weekday },
+                initialDay = weekday,
+                title = "Временное расписание · ${date.format(DateTimeFormatter.ofPattern("d MMMM", Locale("ru")))}",
+                showWeekdays = false,
+                isTemporarySchedule = true,
+                temporaryBells = pendingTemporaryBells,
+                onSaveTemporaryBells = { updated ->
+                    scope.launch {
+                        pendingTemporaryBells = updated
+                        repository.saveTemporarySchedule(TemporarySchedule(date.toString(), existing?.lessons ?: data.lessons.filter { it.dayOfWeek == weekday }, updated))
+                    }
+                },
+                onBack = ::navigateBack,
+                onSubjects = { navigateTo("subjects") },
+                onSave = { updated ->
+                    scope.launch {
+                        repository.saveTemporarySchedule(TemporarySchedule(date.toString(), updated, pendingTemporaryBells))
+                        navigateBack()
+                    }
+                }
+            )
+        }
+
         "settings" -> SettingsScreen(
-            onBack = { screen = "home" },
-            onSubjects = { screen = "subjects" },
-            onSchedule = { screen = "editor" },
-            onBells = { screen = "bells" },
-            onScan = { screen = "scanner" },
+            onBack = ::navigateBack,
+            onSubjects = { navigateTo("subjects") },
+            onSchedule = { navigateTo("editor") },
+            onBells = { navigateTo("bells") },
+            onScan = { navigateTo("scanner") },
             onExport = {
                 exportLauncher.launch("uroki-backup.json")
             },
@@ -163,7 +220,7 @@ fun HomeScreen() {
         "subjects" -> SubjectCatalogScreen(
             subjects = data.subjects,
             lessons = data.lessons,
-            onBack = { screen = "settings" },
+            onBack = ::navigateBack,
             onSave = { updated ->
                 scope.launch {
                     repository.saveSubjects(updated)
@@ -174,8 +231,8 @@ fun HomeScreen() {
         "editor" -> ScheduleEditorScreen(
             subjects = data.subjects,
             lessons = data.lessons,
-            onBack = { screen = "settings" },
-            onSubjects = { screen = "subjects" },
+            onBack = ::navigateBack,
+            onSubjects = { navigateTo("subjects") },
             onSave = { updated ->
                 scope.launch {
                     repository.saveLessons(updated)
@@ -185,7 +242,7 @@ fun HomeScreen() {
 
         "bells" -> BellScheduleScreen(
             bells = data.bellTimes,
-            onBack = { screen = "settings" },
+            onBack = ::navigateBack,
             onSave = { updated ->
                 scope.launch {
                     repository.saveBellTimes(updated)
@@ -195,18 +252,18 @@ fun HomeScreen() {
 
         "scanner" -> ScheduleScannerScreen(
             data = data,
-            onBack = { screen = "settings" },
+            onBack = ::navigateBack,
             onImport = { imported, importedBells, permanent, selectedDay ->
                 scope.launch {
-                    if (importedBells.isNotEmpty()) {
-                        val importedNumbers = importedBells.map { it.lessonNumber }.toSet()
-                        repository.saveBellTimes(
-                            data.bellTimes.filterNot {
-                                it.dayOfWeek == selectedDay && it.lessonNumber in importedNumbers
-                            } + importedBells
-                        )
-                    }
                     if (permanent) {
+                        if (importedBells.isNotEmpty()) {
+                            val importedNumbers = importedBells.map { it.lessonNumber }.toSet()
+                            repository.saveBellTimes(
+                                data.bellTimes.filterNot {
+                                    it.dayOfWeek == selectedDay && it.lessonNumber in importedNumbers
+                                } + importedBells
+                            )
+                        }
                         repository.saveLessons(
                             data.lessons.filterNot { it.dayOfWeek == selectedDay } + imported
                         )
@@ -214,13 +271,18 @@ fun HomeScreen() {
                         val monday = LocalDate.now().with(
                             java.time.temporal.TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY)
                         )
+                        val temporaryDate = monday.plusDays(selectedDay.toLong())
+                        val currentTemp = data.temporarySchedules.firstOrNull { it.date == temporaryDate.toString() }
+                        val temporaryBells = importedBells.map { BellTime(selectedDay, it.lessonNumber, it.start, it.end) }
                         repository.saveTemporarySchedule(
                             TemporarySchedule(
-                                date = monday.plusDays(selectedDay.toLong()).toString(),
-                                lessons = imported
+                                date = temporaryDate.toString(),
+                                lessons = imported,
+                                bellTimes = temporaryBells.ifEmpty { currentTemp?.bellTimes.orEmpty() }
                             )
                         )
                     }
+                    screenHistory.clear()
                     screen = "home"
                 }
             }
@@ -234,7 +296,9 @@ private fun MainScheduleScreen(
     data: ScheduleData,
     now: LocalTime,
     onSettings: () -> Unit,
-    onScan: () -> Unit
+    onScan: () -> Unit,
+    onEditTemporary: (LocalDate) -> Unit,
+    onDeleteTemporary: (LocalDate) -> Unit
 ) {
     val todayIndex = (LocalDate.now().dayOfWeek.value - 1)
         .coerceIn(0, 4)
@@ -250,6 +314,12 @@ private fun MainScheduleScreen(
         val date = monday.plusDays(day.toLong()).toString()
         return data.temporarySchedules.firstOrNull { it.date == date }?.lessons
             ?: data.lessons.filter { it.dayOfWeek == day }
+    }
+    fun bellsFor(day: Int): List<BellTime> {
+        val date = monday.plusDays(day.toLong()).toString()
+        return data.temporarySchedules.firstOrNull { it.date == date }
+            ?.bellTimes?.takeIf { it.isNotEmpty() }
+            ?: data.bellTimes.filter { it.dayOfWeek == day }
     }
 
     Scaffold(
@@ -279,18 +349,14 @@ private fun MainScheduleScreen(
                 .padding(padding)
         ) {
             val day = pagerState.currentPage
-
+            val overviewLessons = lessonsFor(day).sortedBy { it.lessonNumber }
             LessonOverview(
-                lessons = lessonsFor(day).sortedBy { it.lessonNumber },
+                lessons = overviewLessons,
                 subjects = data.subjects,
-                bells = data.bellTimes,
+                bells = bellsFor(day),
                 isToday = day == todayIndex,
                 now = now,
                 onEditBells = onSettings
-            )
-
-            HorizontalDivider(
-                modifier = Modifier.padding(top = 8.dp)
             )
 
             Row(
@@ -319,9 +385,12 @@ private fun MainScheduleScreen(
                 ScheduleList(
                     lessons = lessonsFor(page).sortedBy { it.lessonNumber },
                     subjects = data.subjects,
-                    bells = data.bellTimes,
+                    bells = bellsFor(page),
                     day = page,
-                    onEdit = onSettings
+                    temporary = data.temporarySchedules.any { it.date == monday.plusDays(page.toLong()).toString() },
+                    onEdit = onSettings,
+                    onEditTemporary = { onEditTemporary(monday.plusDays(page.toLong())) },
+                    onDeleteTemporary = { onDeleteTemporary(monday.plusDays(page.toLong())) }
                 )
             }
         }
@@ -339,19 +408,10 @@ private fun LessonOverview(
     now: LocalTime,
     onEditBells: () -> Unit
 ) {
-    val previousIndex = lessons.indexOfLast { lesson ->
-        bellFor(lesson, bells)?.let { !now.isBefore(it.end) } == true
-    }
-
-    val currentIndex = lessons.indexOfFirst { lesson ->
-        bellFor(lesson, bells)?.let {
-            !now.isBefore(it.start) && now.isBefore(it.end)
-        } == true
-    }
-
-    val nextIndex = lessons.indexOfFirst { lesson ->
-        bellFor(lesson, bells)?.let { now.isBefore(it.start) } == true
-    }
+    val indices = calculateLessonOverviewIndices(lessons, bells, now)
+    val previousIndex = indices.previousIndex
+    val currentIndex = indices.currentIndex
+    val nextIndex = indices.nextIndex
 
     Column(
         Modifier
@@ -631,9 +691,12 @@ private fun ScheduleList(
     subjects: List<Subject>,
     bells: List<BellTime>,
     day: Int,
-    onEdit: () -> Unit
+    temporary: Boolean,
+    onEdit: () -> Unit,
+    onEditTemporary: () -> Unit,
+    onDeleteTemporary: () -> Unit
 ) {
-    Column(Modifier.fillMaxSize()) {
+        var confirmDelete by remember { mutableStateOf(false) }
         val monday = LocalDate.now().with(
             java.time.temporal.TemporalAdjusters.previousOrSame(
                 DayOfWeek.MONDAY
@@ -641,33 +704,51 @@ private fun ScheduleList(
         )
         val date = monday.plusDays(day.toLong())
 
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            item(key = "schedule-heading") {
+                Column {
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text("Расписание", style = MaterialTheme.typography.titleLarge)
-            Text(
-                date.format(DateTimeFormatter.ofPattern("d MMMM", Locale("ru"))),
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
-
-        if (lessons.isEmpty()) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text("Пока нет уроков")
-                    TextButton(onClick = onEdit) {
-                        Text("Добавить уроки")
+                    ) {
+                        Column {
+                            Text("Расписание", style = MaterialTheme.typography.titleLarge)
+                            if (temporary) {
+                                Text(
+                                    "ВРЕМЕННОЕ",
+                                    color = MaterialTheme.colorScheme.tertiary,
+                                    style = MaterialTheme.typography.labelSmall
+                                )
+                            }
+                        }
+                        Column(horizontalAlignment = Alignment.End) {
+                            Text(
+                                date.format(DateTimeFormatter.ofPattern("d MMMM", Locale("ru"))),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            TextButton(onClick = onEditTemporary) { Text("Изменить") }
+                        }
                     }
+                    HorizontalDivider(Modifier.padding(horizontal = 16.dp))
                 }
             }
-        } else {
-            LazyColumn(
-                contentPadding = PaddingValues(16.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                itemsIndexed(lessons, key = { _, it -> it.id }) { index, lesson ->
+            if (lessons.isEmpty()) {
+                item(key = "empty-schedule") {
+                    Column(
+                        Modifier.fillMaxWidth().padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text("Пока нет уроков")
+                        TextButton(onClick = onEdit) { Text("Добавить уроки") }
+                    }
+                }
+            } else {
+                itemsIndexed(lessons, key = { _, it -> it.id }) { _, lesson ->
                     val subject = subjects.firstOrNull {
                         it.id == lesson.subjectId
                     }
@@ -719,6 +800,36 @@ private fun ScheduleList(
                     }
                 }
             }
+            if (temporary) {
+                item(key = "delete-temporary-schedule") {
+                    OutlinedButton(
+                        onClick = { confirmDelete = true },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Удалить временное расписание")
+                    }
+                }
+            }
         }
-    }
+
+        if (confirmDelete) {
+            AlertDialog(
+                onDismissRequest = { confirmDelete = false },
+                title = { Text("Удалить временное расписание?") },
+                text = { Text("Для этого дня снова будет использоваться обычное расписание.") },
+                confirmButton = {
+                    TextButton(onClick = {
+                        confirmDelete = false
+                        onDeleteTemporary()
+                    }) {
+                        Text("Удалить")
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { confirmDelete = false }) {
+                        Text("Отмена")
+                    }
+                }
+            )
+        }
 }
