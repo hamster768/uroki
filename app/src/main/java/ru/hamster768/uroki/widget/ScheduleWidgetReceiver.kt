@@ -50,13 +50,13 @@ class ScheduleWidgetReceiver : GlanceAppWidgetReceiver() {
 internal suspend fun scheduleNextBellRefresh(context: Context) {
     val data = ScheduleRepository(context).data.first()
     val now = LocalDateTime.now()
-    val todayBells = data.bellTimes.filter { it.dayOfWeek == now.dayOfWeek.value - 1 }
-    val firstStart = todayBells.minOfOrNull { it.start }
-    val lastEnd = todayBells.maxOfOrNull { it.end }
     val nowTime = now.toLocalTime()
+    val currentLesson = data.bellTimes.firstOrNull {
+        it.dayOfWeek == now.dayOfWeek.value - 1 &&
+            !nowTime.isBefore(it.start) && nowTime.isBefore(it.end)
+    }
     val minuteRefresh = if (
-        firstStart != null && lastEnd != null &&
-        !nowTime.isBefore(firstStart.minusMinutes(30)) && nowTime.isBefore(lastEnd)
+        currentLesson != null
     ) now.withSecond(0).withNano(0).plusMinutes(1) else null
 
     val candidates = buildList {

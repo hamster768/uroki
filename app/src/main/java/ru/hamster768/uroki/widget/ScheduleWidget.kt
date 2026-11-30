@@ -26,19 +26,14 @@ import java.time.LocalTime
 import java.time.format.DateTimeFormatter
 
 private val timeFormat = DateTimeFormatter.ofPattern("HH:mm")
-private val purpleColor = Color(0xFFB7A6FF)
+private val surfaceColor = Color(0xFF202127)
+private val panelColor = Color(0xFF2A2B33)
+private val accentColor = Color(0xFFD0BCFF)
 private val mutedColor = Color(0xFFB9B9C5)
 private val whiteColor = Color.White
 
 private data class WidgetLesson(val title: String, val number: Int, val room: String, val start: String, val end: String)
-private data class WidgetInfo(
-    val status: String,
-    val current: WidgetLesson?,
-    val previous: WidgetLesson?,
-    val next: WidgetLesson?,
-    val following: WidgetLesson?,
-    val remaining: String
-)
+private data class WidgetInfo(val status: String, val current: WidgetLesson?, val previous: WidgetLesson?, val next: WidgetLesson?, val remaining: String)
 
 class ScheduleWidget : GlanceAppWidget() {
     override suspend fun provideGlance(context: Context, id: GlanceId) {
@@ -48,87 +43,91 @@ class ScheduleWidget : GlanceAppWidget() {
 }
 
 private fun createWidgetInfo(data: ScheduleData): WidgetInfo {
-    val day = LocalDate.now().dayOfWeek.value - 1
+    val date = LocalDate.now()
+    val day = date.dayOfWeek.value - 1
     val now = LocalTime.now()
     val subjects = data.subjects.associateBy { it.id }
-    val date = LocalDate.now().toString()
-    val todaysLessons = data.temporarySchedules.firstOrNull { it.date == date }?.lessons
-        ?: data.lessons.filter { it.dayOfWeek == day }
-    val lessons = todaysLessons.mapNotNull { lesson ->
-        val bell = data.bellTimes.firstOrNull { it.dayOfWeek == day && it.lessonNumber == lesson.lessonNumber }
-            ?: return@mapNotNull null
-        WidgetLesson(
-            title = subjects[lesson.subjectId]?.name ?: "Предмет",
-            number = lesson.lessonNumber,
-            room = lesson.classroom.ifBlank { subjects[lesson.subjectId]?.defaultClassroom.orEmpty() },
-            start = bell.start.format(timeFormat),
-            end = bell.end.format(timeFormat)
-        ) to bell
-    }.sortedBy { it.second.start }
+    val lessons = (data.temporarySchedules.firstOrNull { it.date == date.toString() }?.lessons
+        ?: data.lessons.filter { it.dayOfWeek == day })
+        .mapNotNull { lesson ->
+            val bell = data.bellTimes.firstOrNull { it.dayOfWeek == day && it.lessonNumber == lesson.lessonNumber }
+                ?: return@mapNotNull null
+            WidgetLesson(subjects[lesson.subjectId]?.name ?: "Предмет", lesson.lessonNumber,
+                lesson.classroom.ifBlank { subjects[lesson.subjectId]?.defaultClassroom.orEmpty() },
+                bell.start.format(timeFormat), bell.end.format(timeFormat)) to bell
+        }.sortedBy { it.second.start }
 
-    if (lessons.isEmpty()) return WidgetInfo("СЕГОДНЯ", null, null, null, null, "")
-
-    val current = lessons.firstOrNull { (_, bell) -> !now.isBefore(bell.start) && now.isBefore(bell.end) }
-    val next = lessons.firstOrNull { (_, bell) -> now.isBefore(bell.start) }
-    val previous = lessons.lastOrNull { (_, bell) -> !now.isBefore(bell.end) }
-    val focusStart = current?.second?.start ?: next?.second?.start
-    val following = focusStart?.let { start ->
-        lessons.firstOrNull { (_, bell) -> bell.start.isAfter(start) }?.first
-    }
+    val currentIndex = lessons.indexOfFirst { (_, bell) -> !now.isBefore(bell.start) && now.isBefore(bell.end) }
+    val previousIndex = lessons.indexOfLast { (_, bell) -> !now.isBefore(bell.end) }
+    val nextIndex = lessons.indexOfFirst { (_, bell) -> now.isBefore(bell.start) }
+    val current = lessons.getOrNull(currentIndex)
+    val next = lessons.getOrNull(nextIndex)
+    val previous = lessons.getOrNull(previousIndex)
     val status = when {
-        current != null -> "СЕЙЧАС · ${current.first.number}-Й УРОК"
+        current != null -> "СЕЙЧАС · УРОК ${current.first.number}"
         next != null && previous == null -> "СКОРО НАЧАЛО"
         next != null -> "ПЕРЕМЕНА"
-        else -> "ЗАНЯТИЯ ЗАКОНЧИЛИСЬ"
+        lessons.isNotEmpty() -> "ЗАНЯТИЯ ЗАКОНЧИЛИСЬ"
+        else -> "СЕГОДНЯ"
     }
-    val remaining = current?.second?.let { bell ->
-        val seconds = Duration.between(now, bell.end).seconds.coerceAtLeast(0)
+    val target = current?.second?.end ?: next?.second?.start
+    val remaining = target?.let {
+        val seconds = Duration.between(now, it).seconds.coerceAtLeast(0)
         "%02d:%02d".format(seconds / 60, seconds % 60)
     }.orEmpty()
-    return WidgetInfo(status, current?.first, previous?.first, next?.first, following, remaining)
+    return WidgetInfo(status, current?.first, previous?.first, next?.first, remaining)
 }
 
 @Composable
 private fun WidgetContent(data: ScheduleData) {
     val info = createWidgetInfo(data)
     val context = LocalContext.current
-    Row(
-        modifier = GlanceModifier.fillMaxSize().background(ColorProvider(Color(0xFF202127))).padding(10.dp)
+    Column(
+        modifier = GlanceModifier.fillMaxSize().background(ColorProvider(surfaceColor)).padding(12.dp)
             .clickable(actionStartActivity(android.content.ComponentName(context, MainActivity::class.java))),
         verticalAlignment = Alignment.Vertical.CenterVertically
     ) {
-        Column(modifier = GlanceModifier.defaultWeight(), verticalAlignment = Alignment.Vertical.CenterVertically) {
-            LessonMini("ПРОШЕДШИЙ", info.previous)
-            Spacer(GlanceModifier.height(4.dp))
-            CurrentLesson(info)
-            Spacer(GlanceModifier.height(4.dp))
-            LessonMini("СЛЕДУЮЩИЙ", info.following)
-        }
-        Spacer(GlanceModifier.width(12.dp))
-        Column(modifier = GlanceModifier.width(90.dp), horizontalAlignment = Alignment.Horizontal.End, verticalAlignment = Alignment.Vertical.CenterVertically) {
-            Text(info.status, style = TextStyle(color = ColorProvider(purpleColor), fontSize = 11.sp), maxLines = 1)
-            info.current?.let {
-                Text("ОСТАЛОСЬ", style = TextStyle(color = ColorProvider(mutedColor), fontSize = 10.sp))
-                Text(info.remaining, style = TextStyle(color = ColorProvider(purpleColor), fontSize = 30.sp), maxLines = 1)
+        Row(GlanceModifier.fillMaxWidth(), verticalAlignment = Alignment.Vertical.CenterVertically) {
+            Box(GlanceModifier.defaultWeight().background(ColorProvider(panelColor)).padding(horizontal = 10.dp, vertical = 8.dp)) {
+                Text(info.status, style = TextStyle(color = ColorProvider(accentColor), fontSize = 11.sp), maxLines = 1)
+            }
+            if (info.remaining.isNotBlank()) {
+                Spacer(GlanceModifier.width(8.dp))
+                Text(info.remaining, style = TextStyle(color = ColorProvider(accentColor), fontSize = 25.sp), maxLines = 1)
             }
         }
+        Spacer(GlanceModifier.height(10.dp))
+        Row(GlanceModifier.fillMaxWidth(), verticalAlignment = Alignment.Vertical.CenterVertically) {
+            LessonColumn("ПРОШЕДШИЙ", info.previous, GlanceModifier.defaultWeight())
+            Spacer(GlanceModifier.width(8.dp))
+            Box(GlanceModifier.defaultWeight().background(ColorProvider(panelColor)).padding(horizontal = 9.dp, vertical = 8.dp)) {
+                Column {
+                    Text("ТЕКУЩИЙ", style = TextStyle(color = ColorProvider(accentColor), fontSize = 10.sp), maxLines = 1)
+                    val focus = info.current ?: info.next
+                    Text(focus?.let { "${it.number}. ${it.title}" } ?: "Уроков нет",
+                        style = TextStyle(color = ColorProvider(whiteColor), fontSize = 14.sp), maxLines = 1)
+                    focus?.let {
+                        Text("${it.start}–${it.end}${roomText(it)}",
+                            style = TextStyle(color = ColorProvider(mutedColor), fontSize = 10.sp), maxLines = 1)
+                    }
+                }
+            }
+            Spacer(GlanceModifier.width(8.dp))
+            LessonColumn("СЛЕДУЮЩИЙ", info.next, GlanceModifier.defaultWeight())
+        }
     }
 }
 
 @Composable
-private fun CurrentLesson(info: WidgetInfo) {
-    val lesson = info.current ?: info.next
-    Text(lesson?.let { "${it.number}. ${it.title}" } ?: "Уроков нет", style = TextStyle(color = ColorProvider(whiteColor), fontSize = 18.sp), maxLines = 1)
-    lesson?.let {
-        Text("${it.start}–${it.end}${roomText(it)}", style = TextStyle(color = ColorProvider(purpleColor), fontSize = 13.sp), maxLines = 1)
+private fun LessonColumn(label: String, lesson: WidgetLesson?, modifier: GlanceModifier) {
+    Column(modifier = modifier.padding(horizontal = 5.dp, vertical = 4.dp)) {
+        Text(label, style = TextStyle(color = ColorProvider(mutedColor), fontSize = 9.sp), maxLines = 1)
+        Text(lesson?.let { "${it.number}. ${it.title}" } ?: "—",
+            style = TextStyle(color = ColorProvider(whiteColor), fontSize = 12.sp), maxLines = 1)
+        lesson?.let {
+            Text("${it.start}–${it.end}", style = TextStyle(color = ColorProvider(mutedColor), fontSize = 9.sp), maxLines = 1)
+        }
     }
-}
-
-@Composable
-private fun LessonMini(label: String, lesson: WidgetLesson?) {
-    Text(label, style = TextStyle(color = ColorProvider(mutedColor), fontSize = 10.sp))
-    Text(lesson?.let { "${it.number}. ${it.title}" } ?: "—", style = TextStyle(color = ColorProvider(whiteColor), fontSize = 14.sp), maxLines = 1)
-    lesson?.let { Text("${it.start}–${it.end}${roomText(it)}", style = TextStyle(color = ColorProvider(mutedColor), fontSize = 9.sp), maxLines = 1) }
 }
 
 private fun roomText(lesson: WidgetLesson): String =
