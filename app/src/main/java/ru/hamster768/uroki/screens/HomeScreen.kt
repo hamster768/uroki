@@ -49,6 +49,21 @@ fun HomeScreen() {
 
     var data by remember { mutableStateOf(ScheduleData()) }
     var screen by rememberSaveable { mutableStateOf("home") }
+    var showTutorial by rememberSaveable { mutableStateOf(false) }
+    val preferences = remember {
+        context.getSharedPreferences("app_preferences", android.content.Context.MODE_PRIVATE)
+    }
+
+    LaunchedEffect(Unit) {
+        if (!preferences.getBoolean("tutorial_completed", false)) {
+            showTutorial = true
+        }
+    }
+
+    fun finishTutorial() {
+        preferences.edit().putBoolean("tutorial_completed", true).apply()
+        showTutorial = false
+    }
     val screenHistory = remember { mutableStateListOf<String>() }
     fun navigateTo(destination: String) {
         if (destination != screen) {
@@ -194,8 +209,9 @@ fun HomeScreen() {
                 onSubjects = { navigateTo("subjects") },
                 onSave = { updated ->
                     scope.launch {
-                        repository.saveTemporarySchedule(TemporarySchedule(date.toString(), updated, pendingTemporaryBells))
-                        navigateBack()
+                        repository.saveTemporarySchedule(
+                            TemporarySchedule(date.toString(), updated, pendingTemporaryBells)
+                        )
                     }
                 }
             )
@@ -203,6 +219,7 @@ fun HomeScreen() {
 
         "settings" -> SettingsScreen(
             onBack = ::navigateBack,
+            onTutorial = { showTutorial = true },
             onSubjects = { navigateTo("subjects") },
             onSchedule = { navigateTo("editor") },
             onBells = { navigateTo("bells") },
@@ -288,6 +305,55 @@ fun HomeScreen() {
             }
         )
     }
+
+    if (showTutorial) {
+        TutorialDialog(
+            onDismiss = ::finishTutorial,
+            onImport = {
+                finishTutorial()
+                navigateTo("settings")
+                importLauncher.launch(arrayOf("application/json", "text/json"))
+            }
+        )
+    }
+}
+
+@Composable
+private fun TutorialDialog(onDismiss: () -> Unit, onImport: () -> Unit) {
+    val pages = listOf(
+        "Расписание на неделю" to "Листай дни недели и смотри уроки на каждый день. Чтобы добавить или изменить уроки, открой ⚙ → Учебная сетка.",
+        "Уроки и звонки" to "В учебной сетке можно указать предмет и кабинет. В разделе «Расписание звонков» настрой время уроков для каждого дня.",
+        "Изменения на один день" to "Нужно заменить расписание только сегодня? Открой нужный день и выбери временное расписание — обычная неделя останется без изменений.",
+        "Сканирование и перенос" to "Кнопка «Сканер» распознаёт фото таблицы. А через импорт JSON можно перенести постоянное расписание целиком: все уроки, звонки и предметы."
+    )
+    var page by rememberSaveable { mutableIntStateOf(0) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (page == pages.lastIndex) "Готово!" else "Коротко о приложении · ${page + 1}/${pages.size}") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(pages[page].first, style = MaterialTheme.typography.titleMedium)
+                Text(pages[page].second)
+                if (page == pages.lastIndex) {
+                    Text("Импортируем постоянное расписание целиком: все уроки, звонки и предметы из файла JSON.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        },
+        confirmButton = {
+            if (page < pages.lastIndex) {
+                TextButton(onClick = { page++ }) { Text("Дальше") }
+            } else {
+                TextButton(onClick = onDismiss) { Text("Начать") }
+            }
+        },
+        dismissButton = {
+            if (page == pages.lastIndex) {
+                TextButton(onClick = onImport) { Text("Импортировать") }
+            } else {
+                TextButton(onClick = onDismiss) { Text("Пропустить") }
+            }
+        }
+    )
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

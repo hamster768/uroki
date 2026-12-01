@@ -55,7 +55,12 @@ internal suspend fun scheduleNextBellRefresh(context: Context) {
         for (offset in 0..6) {
             val date = LocalDate.now().plusDays(offset.toLong())
             val day = date.dayOfWeek.value - 1
-            data.bellTimes.filter { it.dayOfWeek == day }.forEach { bell ->
+            val bells = data.temporarySchedules
+                .firstOrNull { it.date == date.toString() }
+                ?.bellTimes
+                ?.takeIf { it.isNotEmpty() }
+                ?: data.bellTimes.filter { it.dayOfWeek == day }
+            bells.forEach { bell ->
                 add(LocalDateTime.of(date, bell.start))
                 add(LocalDateTime.of(date, bell.end))
             }
@@ -70,9 +75,18 @@ internal suspend fun scheduleNextBellRefresh(context: Context) {
         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
     )
     val triggerAtMillis = next.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
-    (context.getSystemService(Context.ALARM_SERVICE) as AlarmManager).setAndAllowWhileIdle(
-        AlarmManager.RTC,
-        triggerAtMillis,
-        pendingIntent
-    )
+    val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+    try {
+        alarmManager.setExactAndAllowWhileIdle(
+            AlarmManager.RTC,
+            triggerAtMillis,
+            pendingIntent
+        )
+    } catch (_: SecurityException) {
+        alarmManager.setAndAllowWhileIdle(
+            AlarmManager.RTC,
+            triggerAtMillis,
+            pendingIntent
+        )
+    }
 }

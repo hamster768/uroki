@@ -61,18 +61,19 @@ class ScheduleWidget : GlanceAppWidget() {
 
 private fun createWidgetInfo(data: ScheduleData, date: LocalDate, now: LocalTime): WidgetInfo {
     val day = date.dayOfWeek.value - 1
-    val lessons = (data.temporarySchedules.firstOrNull { it.date == date.toString() }?.lessons
-        ?: data.lessons.filter { it.dayOfWeek == day })
+    val temporarySchedule = data.temporarySchedules.firstOrNull { it.date == date.toString() }
+    val lessons = (temporarySchedule?.lessons ?: data.lessons.filter { it.dayOfWeek == day })
         .sortedBy { it.lessonNumber }
     if (lessons.isEmpty()) return WidgetInfo(
         "РАСПИСАНИЕ", "На сегодня уроков нет", "Нажмите, чтобы открыть приложение",
         null, null, null, null, null, null, null, noSchedule = true
     )
 
-    val indices = calculateLessonOverviewIndices(lessons, data.bellTimes, now)
+    val bells = temporarySchedule?.bellTimes?.takeIf { it.isNotEmpty() } ?: data.bellTimes
+    val indices = calculateLessonOverviewIndices(lessons, bells, now)
     fun item(index: Int): WidgetLesson? {
         val lesson = lessons.getOrNull(index) ?: return null
-        val bell = lesson.bellTime(data.bellTimes) ?: return null
+        val bell = lesson.bellTime(bells) ?: return null
         val subject = data.subjects.firstOrNull { it.id == lesson.subjectId }?.name ?: "Предмет"
         return WidgetLesson(lesson, subject, lesson.classroom, bell)
     }
@@ -94,7 +95,7 @@ private fun createWidgetInfo(data: ScheduleData, date: LocalDate, now: LocalTime
             previous, next, null
         )
     }
-    if (data.bellTimes.none { it.dayOfWeek == day }) return WidgetInfo(
+    if (bells.none { it.dayOfWeek == day }) return WidgetInfo(
         "НАСТРОЙТЕ ЗВОНКИ", "Время звонков не задано", "Нажмите, чтобы открыть настройки",
         null, null, null, null, previous, null, null, noBells = true
     )
@@ -240,6 +241,6 @@ private fun CountdownChronometer(
     }
     AndroidRemoteViews(
         remoteViews = remoteViews,
-        modifier = GlanceModifier.width(70.dp).height(34.dp)
+        modifier = GlanceModifier.width(100.dp).height(34.dp)
     )
 }

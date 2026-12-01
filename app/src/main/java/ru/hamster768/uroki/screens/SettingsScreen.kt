@@ -2,6 +2,8 @@
 package ru.hamster768.uroki.ui.screens
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -11,6 +13,7 @@ import androidx.compose.ui.unit.dp
 @Composable
 fun SettingsScreen(
     onBack: () -> Unit,
+    onTutorial: () -> Unit,
     onSubjects: () -> Unit,
     onSchedule: () -> Unit,
     onBells: () -> Unit,
@@ -36,9 +39,16 @@ fun SettingsScreen(
             Modifier
                 .fillMaxSize()
                 .padding(padding)
+                .verticalScroll(rememberScrollState())
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            SettingsCard(
+                title = "Как пользоваться",
+                description = "Короткое знакомство с возможностями приложения",
+                onClick = onTutorial
+            )
+
             Text(
                 "РАСПИСАНИЕ",
                 style = MaterialTheme.typography.labelMedium,
@@ -85,7 +95,7 @@ fun SettingsScreen(
 
             SettingsCard(
                 title = "Импорт расписания",
-                description = "Загрузить расписание из файла одноклассника",
+                description = "Импортировать постоянное расписание, все уроки и звонки из JSON",
                 onClick = { confirmImport = true }
             )
 
@@ -106,7 +116,7 @@ fun SettingsScreen(
             title = { Text("Импорт расписания") },
             text = {
                 Text(
-                    "Текущее расписание, каталог предметов и звонки будут заменены данными из выбранного файла."
+                    "Данные из файла заменят постоянное расписание, все уроки, звонки и каталог предметов. Временное расписание не импортируется."
                 )
             },
             confirmButton = {

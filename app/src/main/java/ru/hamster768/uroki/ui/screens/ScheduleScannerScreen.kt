@@ -136,7 +136,7 @@ fun ScheduleScannerScreen(
 
     Scaffold(topBar = {
         TopAppBar(
-            title = { Text("Сканер таблицы") },
+            title = { Text("Сканер таблицы · Бета") },
             navigationIcon = { TextButton(onClick = onBack) { Text("Назад") } }
         )
     }) { padding ->

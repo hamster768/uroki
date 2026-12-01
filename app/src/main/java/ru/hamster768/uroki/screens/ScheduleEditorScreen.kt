@@ -2,8 +2,6 @@
 package ru.hamster768.uroki.ui.screens
 
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.lazy.LazyColumn
@@ -407,56 +405,207 @@ private fun TemporaryBellEditor(
     day: Int,
     onSave: (List<BellTime>) -> Unit
 ) {
-    var showingPicker by remember { mutableStateOf(false) }
-    var number by remember { mutableIntStateOf((1..12).firstOrNull { n -> bells.none { it.lessonNumber == n } } ?: 1) }
-    var start by remember { mutableStateOf(LocalTime.of(8, 0)) }
-    var end by remember { mutableStateOf(LocalTime.of(8, 40)) }
-    var target by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
+    var editing by remember { mutableStateOf<BellTime?>(null) }
+    var showDialog by remember { mutableStateOf(false) }
 
     Column(Modifier.fillMaxSize().padding(16.dp)) {
-        Text("Временные звонки", style = MaterialTheme.typography.titleLarge)
-        Text("Эти интервалы действуют только для выбранного дня.", color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            (1..12).forEach { n ->
-                FilterChip(selected = number == n, onClick = { number = n }, label = { Text("$n") })
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text("Временные звонки", style = MaterialTheme.typography.titleLarge)
+                Text(
+                    "Эти интервалы действуют только для выбранного дня.",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            FilledTonalButton(onClick = {
+                editing = null
+                showDialog = true
+            }) {
+                Text("Добавить")
             }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = { target = false; showingPicker = true }) { Text("Начало  %02d:%02d".format(start.hour, start.minute)) }
-            OutlinedButton(onClick = { target = true; showingPicker = true }) { Text("Конец  %02d:%02d".format(end.hour, end.minute)) }
-        }
-        error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-        Button(onClick = {
-            if (!start.isBefore(end)) error = "Конец должен быть позже начала"
-            else {
-                val newBell = BellTime(day, number, start, end)
-                onSave(bells.filterNot { it.lessonNumber == number } + newBell)
-                number = (1..12).firstOrNull { n -> bells.none { it.lessonNumber == n } } ?: 1
-                error = null
+
+        if (bells.isEmpty()) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                TextButton(onClick = {
+                    editing = null
+                    showDialog = true
+                }) { Text("Добавить первый звонок") }
             }
-        }) { Text("Добавить звонок") }
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(bells.sortedBy { it.lessonNumber }, key = { it.lessonNumber }) { bell ->
-                ElevatedCard(Modifier.fillMaxWidth()) {
-                    Row(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Text("${bell.lessonNumber}-й урок · %02d:%02d–%02d:%02d".format(bell.start.hour, bell.start.minute, bell.end.hour, bell.end.minute))
-                        TextButton(onClick = { onSave(bells.filterNot { it.lessonNumber == bell.lessonNumber }) }) { Text("Удалить") }
+        } else {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(vertical = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                items(bells.sortedBy { it.lessonNumber }, key = { it.lessonNumber }) { bell ->
+                    ElevatedCard(
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = {
+                            editing = bell
+                            showDialog = true
+                        }
+                    ) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(16.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.secondaryContainer,
+                                shape = MaterialTheme.shapes.large
+                            ) {
+                                Text(
+                                    bell.lessonNumber.toString().padStart(2, '0'),
+                                    Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                    style = MaterialTheme.typography.titleMedium
+                                )
+                            }
+                            Spacer(Modifier.width(16.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    "%02d:%02d — %02d:%02d".format(
+                                        bell.start.hour, bell.start.minute,
+                                        bell.end.hour, bell.end.minute
+                                    ),
+                                    style = MaterialTheme.typography.titleMedium
+                                )
+                                Text(
+                                    "${bell.lessonNumber}-й урок",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            TextButton(onClick = {
+                                onSave(bells.filterNot { it.lessonNumber == bell.lessonNumber })
+                            }) {
+                                Text("Удалить", color = MaterialTheme.colorScheme.error)
+                            }
+                        }
                     }
                 }
             }
         }
     }
-    if (showingPicker) {
-        val initial = if (target) end else start
-        val state = rememberTimePickerState(initialHour = initial.hour, initialMinute = initial.minute, is24Hour = true)
-        AlertDialog(onDismissRequest = { showingPicker = false }, title = { Text(if (target) "Конец звонка" else "Начало звонка") },
-            text = { TimePicker(state) }, confirmButton = {
+
+    if (showDialog) {
+        var number by remember(editing?.lessonNumber) {
+            mutableIntStateOf(
+                editing?.lessonNumber ?: (1..12).firstOrNull { n ->
+                    bells.none { it.lessonNumber == n }
+                } ?: 12
+            )
+        }
+        var start by remember(editing?.lessonNumber) {
+            mutableStateOf(editing?.start ?: LocalTime.of(8, 0))
+        }
+        var end by remember(editing?.lessonNumber) {
+            mutableStateOf(editing?.end ?: LocalTime.of(8, 40))
+        }
+        var numberExpanded by remember { mutableStateOf(false) }
+        var timeTarget by remember { mutableStateOf<String?>(null) }
+        var error by remember { mutableStateOf<String?>(null) }
+
+        AlertDialog(
+            onDismissRequest = { showDialog = false },
+            title = { Text(if (editing == null) "Новый звонок" else "Изменить звонок") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Box {
+                        OutlinedButton(
+                            onClick = { numberExpanded = true },
+                            modifier = Modifier.fillMaxWidth()
+                        ) { Text("Номер урока: $number") }
+                        DropdownMenu(
+                            expanded = numberExpanded,
+                            onDismissRequest = { numberExpanded = false }
+                        ) {
+                            (1..12).forEach { n ->
+                                DropdownMenuItem(
+                                    text = { Text("$n-й урок") },
+                                    onClick = {
+                                        number = n
+                                        numberExpanded = false
+                                    }
+                                )
+                            }
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            modifier = Modifier.weight(1f),
+                            onClick = { timeTarget = "start" }
+                        ) { Text("Начало\n%02d:%02d".format(start.hour, start.minute)) }
+                        OutlinedButton(
+                            modifier = Modifier.weight(1f),
+                            onClick = { timeTarget = "end" }
+                        ) { Text("Конец\n%02d:%02d".format(end.hour, end.minute)) }
+                    }
+                    error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                }
+            },
+            confirmButton = {
                 TextButton(onClick = {
-                    val value = LocalTime.of(state.hour, state.minute)
-                    if (target) end = value else start = value
-                    showingPicker = false
-                }) { Text("Выбрать") }
-            }, dismissButton = { TextButton(onClick = { showingPicker = false }) { Text("Отмена") } })
+                    val collision = bells.any {
+                        it.lessonNumber == number && it.lessonNumber != editing?.lessonNumber
+                    }
+                    val overlap = bells.any {
+                        it.lessonNumber != editing?.lessonNumber &&
+                            start.isBefore(it.end) && it.start.isBefore(end)
+                    }
+                    when {
+                        !start.isBefore(end) -> error = "Конец должен быть позже начала"
+                        collision -> error = "Для этого урока звонок уже существует"
+                        overlap -> error = "Время пересекается с другим уроком"
+                        else -> {
+                            val result = BellTime(day, number, start, end)
+                            onSave(
+                                bells.filterNot { it.lessonNumber == editing?.lessonNumber } + result
+                            )
+                            showDialog = false
+                        }
+                    }
+                }) { Text("Сохранить") }
+            },
+            dismissButton = {
+                Row {
+                    if (editing != null) {
+                        TextButton(onClick = {
+                            onSave(bells.filterNot { it.lessonNumber == editing?.lessonNumber })
+                            showDialog = false
+                        }) { Text("Удалить", color = MaterialTheme.colorScheme.error) }
+                    }
+                    TextButton(onClick = { showDialog = false }) { Text("Отмена") }
+                }
+            }
+        )
+
+        timeTarget?.let { target ->
+            val initial = if (target == "start") start else end
+            val state = rememberTimePickerState(
+                initialHour = initial.hour,
+                initialMinute = initial.minute,
+                is24Hour = true
+            )
+            AlertDialog(
+                onDismissRequest = { timeTarget = null },
+                title = { Text(if (target == "start") "Начало звонка" else "Конец звонка") },
+                text = { TimePicker(state) },
+                confirmButton = {
+                    TextButton(onClick = {
+                        val value = LocalTime.of(state.hour, state.minute)
+                        if (target == "start") start = value else end = value
+                        error = null
+                        timeTarget = null
+                    }) { Text("Выбрать") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { timeTarget = null }) { Text("Отмена") }
+                }
+            )
+        }
     }
 }
