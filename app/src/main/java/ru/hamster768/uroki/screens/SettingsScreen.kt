@@ -1,13 +1,18 @@
 
 package ru.hamster768.uroki.ui.screens
 
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
+import ru.hamster768.uroki.UpdateChecker
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -22,6 +27,32 @@ fun SettingsScreen(
     onImport: () -> Unit
 ) {
     var confirmImport by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+    val appVersion = remember {
+        context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty()
+    }
+    val scope = rememberCoroutineScope()
+    var updateStatus by remember { mutableStateOf<String?>(null) }
+    var latestVersion by remember { mutableStateOf(UpdateChecker.latestVersion(context)) }
+    var checkingUpdate by remember { mutableStateOf(false) }
+
+    fun checkForUpdates() {
+        checkingUpdate = true
+        scope.launch {
+            runCatching { UpdateChecker.check() }
+                .onSuccess { release ->
+                    UpdateChecker.saveLatest(context, release)
+                    latestVersion = release.version
+                    updateStatus = if (!UpdateChecker.isUpdateAvailable(release.version)) {
+                        "У вас установлена последняя версия (${release.version})"
+                    } else {
+                        "Доступна версия ${release.version} (установлена ${UpdateChecker.CURRENT_VERSION})"
+                    }
+                }
+                .onFailure { updateStatus = "Не удалось проверить обновления. Проверьте подключение к интернету." }
+            checkingUpdate = false
+        }
+    }
 
     Scaffold(
         topBar = {
@@ -48,6 +79,30 @@ fun SettingsScreen(
                 description = "Короткое знакомство с возможностями приложения",
                 onClick = onTutorial
             )
+
+            Text(
+                "ОБНОВЛЕНИЯ",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.primary
+            )
+
+            SettingsCard(
+                title = if (checkingUpdate) "Проверяем…" else "Проверить обновления",
+                description = updateStatus ?: latestVersion?.let { "Последний найденный релиз: $it" }
+                    ?: "Ежедневная автоматическая проверка релизов GitHub",
+                onClick = { if (!checkingUpdate) checkForUpdates() }
+            )
+
+            if (latestVersion?.let(UpdateChecker::isUpdateAvailable) == true) {
+                SettingsCard(
+                    title = "Скачать $latestVersion",
+                    description = "Открыть страницу последнего релиза GitHub",
+                    onClick = {
+                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(UpdateChecker.releaseUrl(context)))
+                        context.startActivity(intent)
+                    }
+                )
+            }
 
             Text(
                 "РАСПИСАНИЕ",
@@ -102,8 +157,7 @@ fun SettingsScreen(
             Spacer(Modifier.height(8.dp))
 
             Text(
-                "Экспорт включает предметы, расписание уроков и звонки. " +
-                        "Импорт заменяет текущие данные.",
+                "Uroki $appVersion · сделано хомякъом",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

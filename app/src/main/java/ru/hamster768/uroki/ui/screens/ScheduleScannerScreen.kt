@@ -1,31 +1,36 @@
 package ru.hamster768.uroki.ui.screens
 
+import android.app.Activity
+import android.app.Activity.RESULT_OK
+import android.content.IntentSender
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.util.Log
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.rememberTransformableState
+import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.ui.viewinterop.AndroidView
-import androidx.compose.ui.platform.LocalLifecycleOwner
-import androidx.camera.core.CameraSelector
-import androidx.camera.core.ImageCapture
-import androidx.camera.core.ImageCaptureException
-import androidx.camera.core.Preview
-import androidx.camera.lifecycle.ProcessCameraProvider
-import androidx.camera.view.PreviewView
-import androidx.core.content.ContextCompat
-import android.Manifest
-import android.content.pm.PackageManager
 import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.*
+import androidx.compose.ui.window.Dialog
+import com.google.mlkit.vision.documentscanner.GmsDocumentScanning
+import com.google.mlkit.vision.documentscanner.GmsDocumentScannerOptions
+import com.google.mlkit.vision.documentscanner.GmsDocumentScanningResult
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.paddle.ocr.EngineConfig
@@ -40,6 +45,10 @@ import java.time.LocalTime
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import ru.hamster768.uroki.ui.screens.table.RecognizedTable
+import ru.hamster768.uroki.ui.screens.table.RecognizedCell
+import ru.hamster768.uroki.ui.screens.table.TableStructureDetector
+import ru.hamster768.uroki.ui.screens.table.TableTextBox
 
 private data class ScannedLesson(
     val number: Int,
@@ -77,17 +86,12 @@ fun ScheduleScannerScreen(
     var rawText by remember { mutableStateOf("") }
     var ocrDocument by remember { mutableStateOf<OcrDocument?>(null) }
     var detectedClasses by remember { mutableStateOf<List<String>>(emptyList()) }
-    var showCamera by remember { mutableStateOf(false) }
-    var cameraGranted by remember { mutableStateOf(ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) }
-    var imageCapture by remember { mutableStateOf<ImageCapture?>(null) }
-    val lifecycleOwner = LocalLifecycleOwner.current
-
     DisposableEffect(Unit) {
         onDispose { ocrDocument?.image?.takeIf { !it.isRecycled }?.recycle() }
     }
 
-    fun scanPhoto(uri: Uri) {
-        status = "PaddleOCR сканирует таблицу…"
+    fun scanPhoto(uri: Uri, alternate: Boolean = false) {
+        status = if (alternate) "Повторно обрабатываю изображение с другими параметрами…" else "Обрабатываю изображение: ориентация, перспектива и контраст…"
         scanned = emptyList()
         scannedBells = emptyList()
         rawText = ""
@@ -95,11 +99,12 @@ fun ScheduleScannerScreen(
         ocrDocument = null
         detectedClasses = emptyList()
         coroutineScope.launch {
-            runCatching { recognizeScheduleImage(context, uri) }
+            runCatching { recognizeScheduleImage(context, uri, alternate) }
                 .onSuccess { ocr ->
                     ocrDocument = ocr
                     rawText = ocr.text
                     detectedClasses = findClassHeaders(ocr.lines)
+                    Log.d("ScheduleScanner", "Detected ${ocr.tables.size} table regions; dimensions=${ocr.tables.map { "${it.rowCount}x${it.columnCount}" }}")
                     Log.d("ScheduleScanner", "PaddleOCR text:\n${ocr.text}")
                     Log.d("ScheduleScanner", "Detected class headers=$detectedClasses; OCR lines=${ocr.lines}")
                     val selectedClass = className.takeIf { it in detectedClasses }
@@ -133,6 +138,38 @@ fun ScheduleScannerScreen(
         }
     }
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri -> uri?.let(::scanPhoto) }
+    val documentScanner = remember {
+        GmsDocumentScanning.getClient(
+            GmsDocumentScannerOptions.Builder()
+                .setGalleryImportAllowed(true)
+                .setPageLimit(1)
+                .setResultFormats(GmsDocumentScannerOptions.RESULT_FORMAT_JPEG)
+                .setScannerMode(GmsDocumentScannerOptions.SCANNER_MODE_FULL)
+                .build()
+        )
+    }
+    val documentScanLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
+        if (result.resultCode == RESULT_OK) {
+            val uri = GmsDocumentScanningResult.fromActivityResultIntent(result.data)?.pages?.firstOrNull()?.imageUri
+            if (uri != null) scanPhoto(uri) else status = "Сканер документа не вернул изображение."
+        } else if (result.resultCode != Activity.RESULT_CANCELED) {
+            status = "Не удалось получить отсканированное изображение."
+        }
+    }
+
+    fun launchDocumentScanner() {
+        val activity = context as? Activity
+        if (activity == null) {
+            status = "Не удалось открыть сканер документа."
+            return
+        }
+        status = "Открываю сканер документа…"
+        documentScanner.getStartScanIntent(activity)
+            .addOnSuccessListener { intentSender ->
+                documentScanLauncher.launch(IntentSenderRequest.Builder(intentSender).build())
+            }
+            .addOnFailureListener { error -> status = "Сканер документа недоступен: ${error.message.orEmpty()}" }
+    }
 
     Scaffold(topBar = {
         TopAppBar(
@@ -186,44 +223,14 @@ fun ScheduleScannerScreen(
                 }
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = { launcher.launch("image/*") }, modifier = Modifier.weight(1f)) { Text("Выбрать фото") }
-                Button(onClick = { showCamera = !showCamera }, modifier = Modifier.weight(1f)) { Text(if (showCamera) "Скрыть камеру" else "Снять фото") }
-            }
-            if (showCamera) {
-                if (!cameraGranted) {
-                    val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-                        cameraGranted = granted
-                        if (!granted) status = "Разреши доступ к камере, чтобы снять таблицу."
-                    }
-                    Button(onClick = { permissionLauncher.launch(Manifest.permission.CAMERA) }) { Text("Разрешить камеру") }
-                } else {
-                    CameraPreview(
-                        modifier = Modifier.fillMaxWidth().height(240.dp),
-                        lifecycleOwner = lifecycleOwner,
-                        onCaptureReady = { imageCapture = it },
-                    )
-                    Button(
-                        onClick = {
-                            val capture = imageCapture ?: return@Button
-                            val photo = java.io.File(context.cacheDir, "schedule-${System.currentTimeMillis()}.jpg")
-                            val options = ImageCapture.OutputFileOptions.Builder(photo).build()
-                            capture.takePicture(options, ContextCompat.getMainExecutor(context), object : ImageCapture.OnImageSavedCallback {
-                                override fun onImageSaved(result: ImageCapture.OutputFileResults) {
-                                    showCamera = false
-                                    scanPhoto(Uri.fromFile(photo))
-                                }
-                                override fun onError(error: ImageCaptureException) {
-                                    status = "Не удалось снять фото: ${error.message.orEmpty()}"
-                                }
-                            })
-                        },
-                        enabled = imageCapture != null,
-                        modifier = Modifier.fillMaxWidth()
-                    ) { Text("Сфотографировать таблицу") }
+                Button(onClick = ::launchDocumentScanner, modifier = Modifier.weight(1f)) {
+                    Text("Сканировать документ")
+                }
+                OutlinedButton(onClick = { launcher.launch("image/*") }, modifier = Modifier.weight(1f)) {
+                    Text("Выбрать фото")
                 }
             }
             Text(status, color = MaterialTheme.colorScheme.onSurfaceVariant)
-
             if (scanned.isNotEmpty() || scannedBells.isNotEmpty()) {
                 Text("Найдено уроков: ${scanned.size} · звонков: ${scannedBells.size}", style = MaterialTheme.typography.titleMedium)
                 if (scanned.any { it.subjectId.isBlank() }) {
@@ -290,37 +297,217 @@ fun ScheduleScannerScreen(
 }
 
 @Composable
-private fun CameraPreview(
-    modifier: Modifier,
-    lifecycleOwner: androidx.lifecycle.LifecycleOwner,
-    onCaptureReady: (ImageCapture) -> Unit,
+private fun TableReviewDialog(
+    tables: List<RecognizedTable>,
+    editedCells: MutableMap<String, String>,
+    editedLessonRooms: MutableMap<String, List<Pair<String, String>>>,
+    onDismiss: () -> Unit,
+    onApply: () -> Unit,
 ) {
-    val context = LocalContext.current
-    var boundProvider by remember { mutableStateOf<ProcessCameraProvider?>(null) }
-    DisposableEffect(lifecycleOwner) {
-        onDispose { boundProvider?.unbindAll() }
-    }
-    AndroidView(
-        modifier = modifier,
-        factory = { viewContext ->
-            val previewView = PreviewView(viewContext).apply { scaleType = PreviewView.ScaleType.FILL_CENTER }
-            val providerFuture = ProcessCameraProvider.getInstance(viewContext)
-            providerFuture.addListener({
-                val provider = providerFuture.get()
-                boundProvider = provider
-                val preview = Preview.Builder().build().also { it.setSurfaceProvider(previewView.surfaceProvider) }
-                val capture = ImageCapture.Builder().setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY).build()
-                try {
-                    provider.unbindAll()
-                    provider.bindToLifecycle(lifecycleOwner, CameraSelector.DEFAULT_BACK_CAMERA, preview, capture)
-                    onCaptureReady(capture)
-                } catch (error: Exception) {
-                    Log.e("ScheduleScanner", "Camera binding failed", error)
+    var selected by remember { mutableStateOf<Pair<Int, RecognizedCell>?>(null) }
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Surface(
+            modifier = Modifier.fillMaxWidth(0.98f).fillMaxHeight(0.94f),
+            shape = MaterialTheme.shapes.large,
+            color = MaterialTheme.colorScheme.surface,
+        ) {
+            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Электронная таблица", style = MaterialTheme.typography.titleLarge)
+                        Text("Щипок — масштаб, перетаскивание — обзор. Нажми ячейку, чтобы исправить.")
+                    }
+                    TextButton(onClick = onDismiss) { Text("Закрыть") }
                 }
-            }, ContextCompat.getMainExecutor(context))
-            previewView
+                Column(
+                    Modifier.weight(1f).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    tables.forEachIndexed { tableIndex, table ->
+                        ZoomableScheduleTable(
+                            table = table,
+                            tableIndex = tableIndex,
+                            editedCells = editedCells,
+                            editedLessonRooms = editedLessonRooms,
+                            onCellClick = { index, cell -> selected = index to cell },
+                        )
+                    }
+                }
+                Button(onClick = onApply, modifier = Modifier.fillMaxWidth()) { Text("Применить исправления") }
+            }
+        }
+    }
+
+    selected?.let { (tableIndex, cell) ->
+        val key = "$tableIndex:${cell.row}:${cell.column}"
+        val isClassLessonCell = cell.column > 0 && cell.row > 0 && cell.columnSpan == 1
+        var lessonRooms by remember(key) {
+            mutableStateOf(editedLessonRooms[key] ?: listOf((editedCells[key] ?: cell.text) to ""))
+        }
+        AlertDialog(
+            onDismissRequest = { selected = null },
+            title = { Text("Исправить ячейку ${cell.row + 1}:${cell.column + 1}") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (isClassLessonCell) {
+                        lessonRooms.forEachIndexed { index, pair ->
+                            OutlinedTextField(
+                                value = pair.first,
+                                onValueChange = { value -> lessonRooms = lessonRooms.mapIndexed { i, old -> if (i == index) value to old.second else old } },
+                                label = { Text("Урок ${index + 1}") },
+                                modifier = Modifier.fillMaxWidth(),
+                                minLines = 1,
+                                maxLines = 3,
+                            )
+                            OutlinedTextField(
+                                value = pair.second,
+                                onValueChange = { value -> lessonRooms = lessonRooms.mapIndexed { i, old -> if (i == index) old.first to value else old } },
+                                label = { Text("Кабинет ${index + 1}") },
+                                modifier = Modifier.fillMaxWidth(),
+                                singleLine = true,
+                            )
+                        }
+                        TextButton(onClick = { lessonRooms = lessonRooms + ("" to "") }) { Text("Добавить ещё урок") }
+                        Text("OCR не распределяет текст сам. Проверь пары уроков и кабинетов.")
+                    } else {
+                        OutlinedTextField(
+                            value = lessonRooms.firstOrNull()?.first.orEmpty(),
+                            onValueChange = { value -> lessonRooms = listOf(value to "") },
+                            label = { Text("Текст ячейки") },
+                            modifier = Modifier.fillMaxWidth(),
+                            minLines = 1,
+                            maxLines = 5,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val validPairs = lessonRooms.filter { it.first.isNotBlank() || it.second.isNotBlank() }
+                    editedLessonRooms[key] = validPairs
+                    editedCells[key] = if (isClassLessonCell) {
+                        validPairs.joinToString("\n") { pair -> listOf(pair.first, pair.second).filter { it.isNotBlank() }.joinToString(" ") }
+                    } else validPairs.firstOrNull()?.first.orEmpty()
+                    selected = null
+                }) { Text("Сохранить") }
+            },
+            dismissButton = { TextButton(onClick = { selected = null }) { Text("Отмена") } },
+        )
+    }
+}
+
+@Composable
+private fun ZoomableScheduleTable(
+    table: RecognizedTable,
+    tableIndex: Int,
+    editedCells: Map<String, String>,
+    editedLessonRooms: Map<String, List<Pair<String, String>>>,
+    onCellClick: (Int, RecognizedCell) -> Unit,
+) {
+    var zoom by remember(tableIndex) { mutableFloatStateOf(1f) }
+    var translation by remember(tableIndex) { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
+    val panZoom = rememberTransformableState { zoomChange, panChange, _ ->
+        zoom = (zoom * zoomChange).coerceIn(0.75f, 2.5f)
+        translation += panChange
+    }
+    Column(
+        Modifier.fillMaxWidth().transformable(panZoom).graphicsLayer {
+            scaleX = zoom
+            scaleY = zoom
+            translationX = translation.x
+            translationY = translation.y
+            transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0f, 0f)
         },
-    )
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        Text(
+            "Таблица ${tableIndex + 1} · ${table.rowCount - 1} строк · ${table.columnCount - 1} классов",
+            style = MaterialTheme.typography.titleSmall,
+        )
+        Row(Modifier.horizontalScroll(rememberScrollState())) {
+            Column {
+                Row {
+                    TableCellBox("Время", 140.dp, 44.dp, false) {}
+                    for (column in 1 until table.columnCount) {
+                        val header = table.cells.firstOrNull { it.row == 0 && it.column == column }
+                        val className = editedCells["$tableIndex:0:$column"] ?: header?.text.orEmpty()
+                        Column {
+                            TableCellBox(className, 224.dp, 44.dp, header?.requiresReview == true) {
+                                if (header != null) onCellClick(tableIndex, header)
+                            }
+                            Row {
+                                TableCellBox("Урок", 112.dp, 30.dp, false) {}
+                                TableCellBox("Кабинет", 112.dp, 30.dp, false) {}
+                            }
+                        }
+                    }
+                }
+                for (row in 1 until table.rowCount) {
+                    Row {
+                        val timeCell = table.cells.firstOrNull { it.row == row && it.column == 0 }
+                        TableCellBox(editedCells["$tableIndex:$row:0"] ?: timeCell?.text.orEmpty(), 140.dp, 66.dp, timeCell?.requiresReview == true) {
+                            if (timeCell != null) onCellClick(tableIndex, timeCell)
+                        }
+                        var column = 1
+                        while (column < table.columnCount) {
+                            val cell = table.cells.firstOrNull { it.row == row && it.column == column }
+                            if (cell != null && cell.columnSpan > 1) {
+                                TableCellBox(
+                                    editedCells["$tableIndex:$row:$column"] ?: cell.text,
+                                    224.dp * cell.columnSpan,
+                                    66.dp,
+                                    cell.requiresReview,
+                                ) { onCellClick(tableIndex, cell) }
+                                column += cell.columnSpan
+                            } else {
+                                val key = "$tableIndex:$row:$column"
+                                val pairs = editedLessonRooms[key].orEmpty()
+                                val lessonText = pairs.map { it.first }.filter { it.isNotBlank() }.joinToString("\\n")
+                                    .ifBlank { editedCells[key] ?: cell?.text.orEmpty() }
+                                val roomText = pairs.map { it.second }.filter { it.isNotBlank() }.joinToString("\\n")
+                                Row {
+                                    TableCellBox(lessonText, 112.dp, 66.dp, cell?.requiresReview == true) {
+                                        if (cell != null) onCellClick(tableIndex, cell)
+                                    }
+                                    TableCellBox(roomText, 112.dp, 66.dp, cell?.requiresReview == true) {
+                                        if (cell != null) onCellClick(tableIndex, cell)
+                                    }
+                                }
+                                column++
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (!table.hasVisibleGrid) {
+            Text("Сетка восстановлена приблизительно — проверь пустые места и границы.", color = MaterialTheme.colorScheme.error)
+        }
+    }
+}
+
+@Composable
+private fun TableCellBox(
+    text: String,
+    width: androidx.compose.ui.unit.Dp,
+    height: androidx.compose.ui.unit.Dp,
+    warning: Boolean,
+    onClick: () -> Unit,
+) {
+    Surface(
+        modifier = Modifier.width(width).height(height).border(
+            0.5.dp,
+            if (warning) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.outline,
+        ).clickable(onClick = onClick),
+        color = if (warning) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.surface,
+    ) {
+        Box(Modifier.padding(4.dp), contentAlignment = Alignment.CenterStart) {
+            Text(text, maxLines = 3, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+        }
+    }
 }
 
 private data class OcrDocument(
@@ -328,6 +515,7 @@ private data class OcrDocument(
     val lines: List<OcrLine>,
     val words: List<OcrLine>,
     val image: android.graphics.Bitmap? = null,
+    val tables: List<RecognizedTable> = emptyList(),
 )
 
 private data class OcrLine(val text: String, val left: Int, val top: Int, val right: Int, val bottom: Int, val confidence: Float = 1f) {
@@ -341,19 +529,48 @@ private data class ScheduleParseResult(
     val bells: List<ScannedBell> = emptyList(),
 )
 
-private suspend fun recognizeScheduleImage(context: android.content.Context, uri: Uri): OcrDocument = withContext(Dispatchers.Default) {
+private fun decodeScaledImage(context: android.content.Context, uri: Uri): android.graphics.Bitmap {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    val boundsStream = context.contentResolver.openInputStream(uri)
+        ?: error("Не удалось открыть изображение (URI: $uri)")
+    boundsStream.use { BitmapFactory.decodeStream(it, null, bounds) }
+    check(bounds.outWidth > 0 && bounds.outHeight > 0) {
+        "Не удалось определить формат изображения (URI: $uri)"
+    }
+    var sampleSize = 1
+    while (maxOf(bounds.outWidth / sampleSize, bounds.outHeight / sampleSize) > 2400 ||
+        (bounds.outWidth.toLong() / sampleSize) * (bounds.outHeight.toLong() / sampleSize) > 6_000_000L) {
+        sampleSize *= 2
+    }
+    val options = BitmapFactory.Options().apply { inSampleSize = sampleSize; inPreferredConfig = android.graphics.Bitmap.Config.ARGB_8888 }
+    return context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) }
+        ?: error("Изображение не удалось декодировать")
+}
+
+private suspend fun recognizeScheduleImage(
+    context: android.content.Context,
+    uri: Uri,
+    alternate: Boolean = false,
+): OcrDocument = withContext(Dispatchers.Default) {
     val source = withContext(Dispatchers.IO) {
         val orientation = context.contentResolver.openInputStream(uri)?.use { stream ->
             android.media.ExifInterface(stream).getAttributeInt(android.media.ExifInterface.TAG_ORIENTATION, android.media.ExifInterface.ORIENTATION_NORMAL)
         } ?: android.media.ExifInterface.ORIENTATION_NORMAL
-        val decoded = context.contentResolver.openInputStream(uri)?.use(BitmapFactory::decodeStream)
-            ?: error("Не удалось прочитать изображение")
+        val decoded = decodeScaledImage(context, uri)
         applyExifOrientation(decoded, orientation)
     }
-    check(OpenCVUtils.init(context)) { "Не удалось инициализировать OpenCV" }
-    val normalized = enhanceScheduleBitmap(source)
+    if (!OpenCVUtils.init(context)) {
+        source.recycle()
+        error("Не удалось инициализировать OpenCV")
+    }
+    val normalized = try {
+        enhanceScheduleBitmap(source, alternate)
+    } catch (error: Throwable) {
+        source.recycle()
+        throw error
+    }
     val ocr = try {
-        PaddleOCR.create(context, PaddleOCRConfig(detLimitSideLen = 1600, detLimitType = "max", detMaxSideLimit = 4096, recScoreThresh = 0.25f), EngineConfig(numThreads = 4), "models/det/inference.onnx", "models/rec/inference.onnx", "models/rec/inference.yml")
+        PaddleOCR.create(context, PaddleOCRConfig(detLimitSideLen = if (alternate) 1920 else 1600, detLimitType = "max", detMaxSideLimit = 4096, detThresh = if (alternate) 0.25f else 0.30f, detBoxThresh = if (alternate) 0.55f else 0.60f, recScoreThresh = 0.20f), EngineConfig(numThreads = 4), "models/det/inference.onnx", "models/rec/inference.onnx", "models/rec/inference.yml")
     } catch (error: Throwable) {
         normalized.recycle()
         source.recycle()
@@ -362,7 +579,7 @@ private suspend fun recognizeScheduleImage(context: android.content.Context, uri
     var keepImageForReview = false
     try {
         val first = ocr.recognize(normalized)
-        val retryEngine = PaddleOCR.create(context, PaddleOCRConfig(detLimitSideLen = 1920, detLimitType = "max", detMaxSideLimit = 4096, detThresh = 0.22f, detBoxThresh = 0.48f, detUseDilation = true, recScoreThresh = 0.15f), EngineConfig(numThreads = 4), "models/det/inference.onnx", "models/rec/inference.onnx", "models/rec/inference.yml")
+        val retryEngine = PaddleOCR.create(context, PaddleOCRConfig(detLimitSideLen = if (alternate) 1600 else 1920, detLimitType = "max", detMaxSideLimit = 4096, detThresh = if (alternate) 0.30f else 0.22f, detBoxThresh = if (alternate) 0.60f else 0.48f, detUseDilation = !alternate, recScoreThresh = 0.15f), EngineConfig(numThreads = 4), "models/det/inference.onnx", "models/rec/inference.onnx", "models/rec/inference.yml")
         val second = try { retryEngine.recognize(normalized) } finally { retryEngine.release() }
         fun convert(items: List<com.paddle.ocr.model.OCRResult>) = items.mapNotNull { item ->
             val p = item.box.points
@@ -373,8 +590,12 @@ private suspend fun recognizeScheduleImage(context: android.content.Context, uri
             if (kept.none { old -> kotlin.math.abs(old.centerX - candidate.centerX) < maxOf(old.right - old.left, candidate.right - candidate.left) * 0.45f && kotlin.math.abs(old.centerY - candidate.centerY) < maxOf(old.bottom - old.top, candidate.bottom - candidate.top) }) kept += candidate
             kept
         }.sortedWith(compareBy({ it.centerY }, { it.left }))
+        val tables = TableStructureDetector.detect(
+            normalized,
+            merged.map { TableTextBox(it.text, it.left, it.top, it.right, it.bottom, it.confidence) }
+        )
         keepImageForReview = true
-        OcrDocument(merged.joinToString("\n") { it.text }, merged, merged, normalized)
+        OcrDocument(merged.joinToString("\n") { it.text }, merged, merged, normalized, tables)
     } finally {
         ocr.release()
         if (!keepImageForReview) normalized.recycle()
@@ -400,8 +621,8 @@ private fun applyExifOrientation(bitmap: android.graphics.Bitmap, orientation: I
     }
 }
 
-private fun enhanceScheduleBitmap(source: android.graphics.Bitmap): android.graphics.Bitmap {
-    val scale = (1800f / maxOf(source.width, source.height)).coerceIn(1f, 2f)
+private fun enhanceScheduleBitmap(source: android.graphics.Bitmap, alternate: Boolean = false): android.graphics.Bitmap {
+    val scale = (1800f / maxOf(source.width, source.height)).coerceIn(1f, 1.35f)
     val enlarged = if (scale > 1f) android.graphics.Bitmap.createScaledBitmap(source, (source.width * scale).toInt(), (source.height * scale).toInt(), true) else source
     val input = org.opencv.core.Mat()
     val gray = org.opencv.core.Mat()
@@ -412,8 +633,8 @@ private fun enhanceScheduleBitmap(source: android.graphics.Bitmap): android.grap
         org.opencv.android.Utils.bitmapToMat(enlarged, input)
         rectified = rectifyTablePerspective(input)
         org.opencv.imgproc.Imgproc.cvtColor(rectified, gray, org.opencv.imgproc.Imgproc.COLOR_RGBA2GRAY)
-        org.opencv.imgproc.Imgproc.bilateralFilter(gray, denoised, 7, 45.0, 45.0)
-        org.opencv.imgproc.Imgproc.createCLAHE(2.0, org.opencv.core.Size(8.0, 8.0)).apply(denoised, enhanced)
+        org.opencv.imgproc.Imgproc.bilateralFilter(gray, denoised, if (alternate) 5 else 7, if (alternate) 35.0 else 45.0, if (alternate) 35.0 else 45.0)
+        org.opencv.imgproc.Imgproc.createCLAHE(if (alternate) 3.0 else 2.0, org.opencv.core.Size(8.0, 8.0)).apply(denoised, enhanced)
         android.graphics.Bitmap.createBitmap(enhanced.cols(), enhanced.rows(), android.graphics.Bitmap.Config.ARGB_8888).also { org.opencv.android.Utils.matToBitmap(enhanced, it) }
     } finally {
         input.release(); gray.release(); denoised.release(); enhanced.release()
@@ -441,7 +662,8 @@ private fun rectifyTablePerspective(input: org.opencv.core.Mat): org.opencv.core
         val imageArea = input.cols().toDouble() * input.rows()
         val quadrilateral = contours.asSequence().mapNotNull { contour ->
             val area = org.opencv.imgproc.Imgproc.contourArea(contour)
-            if (area < imageArea * 0.18 || area > imageArea * 0.97) return@mapNotNull null
+            // Rectify only a page-sized contour. A large individual table must not crop away a second table.
+            if (area < imageArea * 0.70 || area > imageArea * 0.99) return@mapNotNull null
             val curve = org.opencv.core.MatOfPoint2f(*contour.toArray())
             try {
                 val approx = org.opencv.core.MatOfPoint2f()
@@ -584,7 +806,12 @@ private fun parseSchedule(ocr: OcrDocument, subjects: List<Subject>, className: 
     val wantedClass = normalizeClassHeader(className) ?: normalizeCell(className)
     val lineUnits = ocr.lines
     val wordUnits = ocr.words
-    val cellUnits = wordUnits.ifEmpty { lineUnits }
+    // Keep both line-level and word-level OCR boxes. Word boxes can omit short
+    // subjects when OCR splits a cell into several detections; line boxes preserve
+    // the complete cell text and are useful as a fallback for those cases.
+    val cellUnits = (wordUnits + lineUnits).distinctBy {
+        "${normalizeCell(it.text)}:${it.left}:${it.top}:${it.right}:${it.bottom}"
+    }
     val headerUnits = (wordUnits + lineUnits).groupBy { normalizeCell(it.text) }
         .values.mapNotNull { units -> units.minByOrNull { it.right - it.left } }
     // Prefer complete recognized text lines before falling back to individual regions.
@@ -600,20 +827,35 @@ private fun parseSchedule(ocr: OcrDocument, subjects: List<Subject>, className: 
         normalizeClassHeader(it.text) != null &&
             kotlin.math.abs(it.centerY - classHeader.centerY) <= maxOf(classHeader.bottom - classHeader.top, 12)
     }.sortedBy { it.centerX }
-    val headerIndex = sameHeaderRow.indexOfFirst { it.centerX == classHeader.centerX }
+    // A line-level header and its word-level counterpart often have slightly
+    // different bounds. Match by normalized label and nearest horizontal center,
+    // otherwise the old exact-coordinate lookup returned -1 and expanded the
+    // selected class into neighboring columns.
+    val headerIndex = sameHeaderRow.indices
+        .filter { normalizeClassHeader(sameHeaderRow[it].text) == wantedClass }
+        .minByOrNull { kotlin.math.abs(sameHeaderRow[it].centerX - classHeader.centerX) }
+        ?: -1
     val gridLines = ocr.image?.let(::detectGridLines) ?: (emptyList<Int>() to emptyList())
     val detectedVerticals = gridLines.first
     val detectedHorizontals = gridLines.second
     val leftBoundary = if (headerIndex > 0) {
         (sameHeaderRow[headerIndex - 1].centerX + classHeader.centerX) / 2f
-    } else classHeader.left - (classHeader.right - classHeader.left) * 1.5f
+    } else detectedVerticals.firstOrNull()?.toFloat()
+        ?: (classHeader.left - (classHeader.right - classHeader.left) * 1.5f)
     val rightBoundary = if (headerIndex >= 0 && headerIndex < sameHeaderRow.lastIndex) {
         (classHeader.centerX + sameHeaderRow[headerIndex + 1].centerX) / 2f
-    } else classHeader.right + (classHeader.right - classHeader.left) * 1.5f
-    val leftGridBoundary = detectedVerticals.lastOrNull { it < classHeader.centerX.toInt() }?.toFloat()
-    val rightGridBoundary = detectedVerticals.firstOrNull { it > classHeader.centerX.toInt() }?.toFloat()
-    val columnLeft = leftGridBoundary ?: leftBoundary
-    val columnRight = rightGridBoundary ?: rightBoundary
+    } else detectedVerticals.lastOrNull()?.toFloat()
+        ?: (classHeader.right + (classHeader.right - classHeader.left) * 1.5f)
+    // A class header can cover two physical subcolumns (subject and room). Snap
+    // to the outer grid lines around the full header slot, not the nearest lines
+    // to the header center, which may be the divider between those subcolumns.
+    val slotWidth = (rightBoundary - leftBoundary).coerceAtLeast(1f)
+    val columnLeft = detectedVerticals
+        .filter { it < classHeader.centerX && kotlin.math.abs(it - leftBoundary) <= slotWidth * 0.45f }
+        .minByOrNull { kotlin.math.abs(it - leftBoundary) }?.toFloat() ?: leftBoundary
+    val columnRight = detectedVerticals
+        .filter { it > classHeader.centerX && kotlin.math.abs(it - rightBoundary) <= slotWidth * 0.45f }
+        .minByOrNull { kotlin.math.abs(it - rightBoundary) }?.toFloat() ?: rightBoundary
 
     val headerTolerance = maxOf((classHeader.bottom - classHeader.top).toFloat(), 12f)
     val nextHeaderRowTop = headerUnits
@@ -655,15 +897,24 @@ private fun parseSchedule(ocr: OcrDocument, subjects: List<Subject>, className: 
     }.sortedByDescending { it.first.length }
     val repeatedAliasCounts = mutableMapOf<String, Int>()
     val result = mutableListOf<ScannedLesson>()
+    val rowGaps = timeRows.zipWithNext { first, second -> second.centerY - first.centerY }
+        .filter { it > 0f }
+        .sorted()
+    // Large blank breaks in a photographed table must not stretch the row above
+    // or below the break across the empty area.
+    val typicalRowSpacing = rowGaps.firstOrNull()?.coerceAtLeast(24f) ?: 48f
 
     timeRows.forEachIndexed { rowIndex, timeRow ->
-        val inferredTop = if (rowIndex == 0) classHeader.bottom.toFloat()
-            else (timeRows[rowIndex - 1].centerY + timeRow.centerY) / 2f
-        val inferredBottom = if (rowIndex == timeRows.lastIndex) {
-            timeRow.centerY + (timeRow.centerY - (timeRows.getOrNull(rowIndex - 1)?.centerY ?: (timeRow.centerY - 30f))) / 2f
-        } else (timeRow.centerY + timeRows[rowIndex + 1].centerY) / 2f
-        val top = detectedHorizontals.lastOrNull { it < timeRow.centerY && it >= inferredTop - 8 }?.toFloat() ?: inferredTop
-        val bottom = detectedHorizontals.firstOrNull { it > timeRow.centerY && it <= inferredBottom + 8 }?.toFloat() ?: inferredBottom
+        val halfRow = typicalRowSpacing / 2f
+        val inferredTop = maxOf(timeRow.centerY - halfRow, timeRow.top.toFloat() - 4f)
+        val inferredBottom = minOf(timeRow.centerY + halfRow, timeRow.bottom.toFloat() + typicalRowSpacing * 0.35f)
+        val maxGridDistance = typicalRowSpacing * 1.15f
+        val top = detectedHorizontals.lastOrNull {
+            it < timeRow.centerY && timeRow.centerY - it <= maxGridDistance
+        }?.toFloat() ?: inferredTop
+        val bottom = detectedHorizontals.firstOrNull {
+            it > timeRow.centerY && it - timeRow.centerY <= maxGridDistance
+        }?.toFloat() ?: inferredBottom
         val columnWidth = columnRight - columnLeft
         val cellText = cellUnits.asSequence()
             .filter { unit ->
@@ -674,7 +925,7 @@ private fun parseSchedule(ocr: OcrDocument, subjects: List<Subject>, className: 
                 (centerInsideColumn || mergedCellOverlapsColumn) && unit.centerY >= top && unit.centerY < bottom
             }
             .sortedBy { it.top }
-            .joinToString(" ") { it.text }
+            .joinToString("\n") { it.text }
             .trim()
         val normalizedCellText = normalizeCell(cellText)
         val candidates = aliases.filter { isLikelyAliasMatch(normalizedCellText, normalizeCell(it.first)) }
@@ -828,7 +1079,7 @@ private fun parseLessonTime(text: String): Pair<LocalTime, LocalTime>? {
 }
 
 private fun extractRoomOrPlace(cellText: String, matchedAlias: String, defaultClassroom: String): String {
-    val roomPair = Regex("""(?<![0-9])[0-9]{2,3}\s*[/／∕\\]\s*[0-9]{2,3}(?![0-9])""")
+    val roomPair = Regex("""(?<![0-9])[0-9]{2,3}(?:\s*[/／∕\\]\s*|\s+)[0-9]{2,3}(?![0-9])""")
         .find(cellText)?.value
         ?.replace(Regex("\\s+"), "")
         ?.replace('／', '/')
@@ -854,24 +1105,8 @@ private fun extractRoomOrPlace(cellText: String, matchedAlias: String, defaultCl
     return defaultClassroom
 }
 
-private fun isLikelyAliasMatch(cell: String, alias: String): Boolean {
-    if (alias.isBlank()) return false
-    if (cell.contains(alias)) return true
-    if (alias.length < 4 || cell.length < alias.length - 1) return false
-
-    val maxDistance = if (alias.length >= 8) 2 else 1
-    val minLength = (alias.length - maxDistance).coerceAtLeast(1)
-    val maxLength = alias.length + maxDistance
-    for (start in cell.indices) {
-        for (length in minLength..maxLength) {
-            val end = start + length
-            if (end <= cell.length && levenshteinDistance(cell.substring(start, end), alias, maxDistance) <= maxDistance) {
-                return true
-            }
-        }
-    }
-    return false
-}
+private fun isLikelyAliasMatch(cell: String, alias: String): Boolean =
+    alias.isNotBlank() && cell.contains(alias)
 
 private fun levenshteinDistance(first: String, second: String, cutoff: Int): Int {
     if (kotlin.math.abs(first.length - second.length) > cutoff) return cutoff + 1

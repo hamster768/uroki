@@ -466,6 +466,78 @@ private fun MainScheduleScreen(
 // Верхний блок
 
 @Composable
+private fun DayProgressBar(
+    lessons: List<Lesson>,
+    bells: List<BellTime>,
+    now: LocalTime,
+    isToday: Boolean
+) {
+    val lessonBells = lessons.mapNotNull { bellFor(it, bells) }
+    val first = lessonBells.minByOrNull { it.start } ?: return
+    val last = lessonBells.maxByOrNull { it.end } ?: return
+    val total = Duration.between(first.start, last.end).seconds.coerceAtLeast(1)
+    val elapsed = Duration.between(first.start, now).seconds.coerceIn(0, total)
+    val progress = if (isToday) elapsed.toFloat() / total else 0f
+    val remaining = Duration.between(now, last.end).seconds.coerceAtLeast(0)
+    val remainingText = "%d ч %02d мин".format(remaining / 3600, (remaining % 3600) / 60)
+
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text("Учебный день", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(
+                if (!isToday) "Весь день впереди" else if (now < first.start) "До первого звонка" else if (now >= last.end) "Занятия закончились" else "Осталось $remainingText",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.primary,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
+        LinearProgressIndicator(
+            progress = { progress },
+            modifier = Modifier.fillMaxWidth().height(8.dp),
+            color = MaterialTheme.colorScheme.primary,
+            trackColor = MaterialTheme.colorScheme.secondaryContainer,
+            strokeCap = androidx.compose.ui.graphics.StrokeCap.Round
+        )
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text(first.start.format(mainTimeFormat), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.outline)
+            Text(last.end.format(mainTimeFormat), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.outline)
+        }
+    }
+}
+
+@Composable
+private fun BreakCard(start: LocalTime, end: LocalTime) {
+    val minutes = Duration.between(start, end).toMinutes()
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 4.dp),
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.82f)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                "Перемена",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onPrimary,
+                fontWeight = FontWeight.Medium
+            )
+            Text(
+                "$minutes минут · ${start.format(mainTimeFormat)}–${end.format(mainTimeFormat)}",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onPrimary
+            )
+        }
+    }
+}
+
+@Composable
 private fun LessonOverview(
     lessons: List<Lesson>,
     subjects: List<Subject>,
@@ -494,6 +566,7 @@ private fun LessonOverview(
         }
 
         if (!isToday) {
+            DayProgressBar(lessons, bells, now, isToday = false)
             OverviewRow(
                 "ПЕРВЫЙ УРОК",
                 lessons.first(),
@@ -510,6 +583,8 @@ private fun LessonOverview(
             )
             return@Column
         }
+
+        DayProgressBar(lessons, bells, now, isToday = true)
 
         OverviewRow(
             "ПРОШЕДШИЙ",
@@ -814,7 +889,7 @@ private fun ScheduleList(
                     }
                 }
             } else {
-                itemsIndexed(lessons, key = { _, it -> it.id }) { _, lesson ->
+                itemsIndexed(lessons, key = { _, it -> it.id }) { index, lesson ->
                     val subject = subjects.firstOrNull {
                         it.id == lesson.subjectId
                     }
@@ -863,6 +938,13 @@ private fun ScheduleList(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
+                    }
+
+                    val nextLesson = lessons.getOrNull(index + 1)
+                    val currentBell = bell
+                    val nextBell = nextLesson?.let { bellFor(it, bells) }
+                    if (currentBell != null && nextBell != null && nextBell.start > currentBell.end) {
+                        BreakCard(start = currentBell.end, end = nextBell.start)
                     }
                 }
             }

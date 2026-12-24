@@ -14,6 +14,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
 
         enableEdgeToEdge()
+        UpdateChecker.scheduleDaily(applicationContext)
 
         setContent {
             UrokiTheme {
